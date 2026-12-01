@@ -36,7 +36,7 @@ def cli(script, *args, env=None, preauthorized=False):
     if preauthorized:
         cmd = ["sudo", "-n", "/usr/bin/env", "HOME=" + str(home), *cmd]
     result = subprocess.run(cmd, env=env, capture_output=True, text=True,
-                            timeout=300 if script == "doctor.py" else 130)
+                            timeout=300 if script in ("doctor.py", "bench.py") else 130)
     assert token not in result.stdout + result.stderr, "CLI disclosed its controller credential"
     cli.stderr = result.stderr
     if result.returncode:
@@ -94,6 +94,31 @@ def bench_checks():
             print("07 switched node:", bw["bw_rows"][0]["node"], "KB/s:", bw["bw_rows"][0]["kbps"], "restored:", repr(E.chain()))
         finally:
             target.shutdown()
+
+
+def literal_cli_checks():
+    """Run the commands as typed in the README, including their default website and sample count."""
+    start = time.monotonic()
+    quick = cli("doctor.py", "--quick")
+    elapsed = time.monotonic() - start
+    check("default quick command: six sections, human verdict and under 40s",
+          "结论" in quick and all(f"{i}. " in quick for i in range(1, 7)) and elapsed < 40)
+    full = cli("doctor.py")
+    check("default full command: bandwidth and human verdict", "6. 带宽" in full and "结论" in full
+          and re.search(r"(致命|阻断|严重|注意|提示|正常)：", full))
+    initial = E.chain()
+    one = cli("bench.py")
+    check("default bench: 3 delay probes, 10 MB and unchanged chain",
+          re.search(r"延迟 [1-3]/3 次成功", one) and re.search(r"带宽 [1-9][0-9]* KB/s", one) and E.chain() == initial)
+    scan = cli("bench.py", "--all")
+    check("default --all: two candidates ranked, unchanged chain",
+          "Local-A" in scan and "Local-B" in scan and E.chain() == initial)
+    print("DEFAULT E.chain() before:", repr(initial), "after:", repr(E.chain()))
+    switched = cli("bench.py", "--all", "--bw", "--yes")
+    check("default --all --bw --yes: both nodes measured and original selection restored",
+          "已还原并复检" in switched and re.search(r"Local-A.*带宽 [1-9][0-9]* KB/s", switched)
+          and re.search(r"Local-B.*带宽 [1-9][0-9]* KB/s", switched) and E.chain() == initial)
+    print(f"DEFAULT quick {elapsed:.2f}s, target chatgpt.com, final selection {E.chain()!r}")
 
 
 browser_results = {}
@@ -195,7 +220,8 @@ def check_verge_ui():
 
 
 scratch = Path(os.environ["DOCTOR_NATIVE_TEMP"])
-installer = os.environ["DOCTOR_HELPER_INSTALLER"]
+installer = os.environ.get("DOCTOR_HELPER_INSTALLER")
+defaults_only = os.getenv("DOCTOR_DEFAULTS_ONLY") == "1"
 home = scratch / "home"
 home.mkdir()
 os.environ["HOME"] = str(home)
@@ -295,9 +321,14 @@ try:
             check("empty-secret live core discovered on port 6170",
                   E.discover_controller(public)[0] and public["api"].endswith(":6170"))
             check("native listener inventory and core process", 6170 in E.PLAT.listening_ports() and E.PLAT.app_running())
-            bench_checks()
+            if defaults_only:
+                literal_cli_checks()
+            else:
+                bench_checks()
         finally:
             open_core.terminate()
+    if defaults_only:
+        raise SystemExit(0)
     alternate = dict(os.environ, CLASH_API="http://127.0.0.1:1")
     result = cli("_env.py", env=alternate)
     check("controller fallback kept in this process", "已自动纠正控制器地址为 http://127.0.0.1:9090" in result)

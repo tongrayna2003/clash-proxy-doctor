@@ -33,6 +33,9 @@ fetch "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/$CORE_ASSE
 gzip -dc "$SCRATCH/core.gz" > "$SCRATCH/mihomo"
 chmod 755 "$SCRATCH/mihomo"
 "$SCRATCH/mihomo" -v
+if [[ ${DOCTOR_DEFAULTS_ONLY:-0} == 1 ]]; then
+  exec python -B -u "$ROOT/tests/macos_acceptance.py"
+fi
 fetch "https://github.com/clash-verge-rev/clash-verge-rev/releases/download/v2.5.10/$APP_ASSET" "$SCRATCH/verge.dmg" "$APP_SHA"
 hdiutil attach -readonly -nobrowse -mountpoint "$VOLUME" "$SCRATCH/verge.dmg" >/dev/null
 trap 'hdiutil detach "$VOLUME" -quiet || true' EXIT

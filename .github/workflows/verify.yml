@@ -6,7 +6,7 @@ on:
         description: Checks to run
         type: choice
         default: full
-        options: [full, inventory]
+        options: [full, inventory, cli-defaults]
       macos_image:
         description: Native macOS runner
         type: choice
@@ -31,7 +31,7 @@ jobs:
           networksetup -listnetworkserviceorder
           ping -n -D -c 1 -W 2000 -s 1200 127.0.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: inputs.suite == 'full'
+        if: inputs.suite != 'inventory'
         with:
           python-version: '3.12'
       - name: Run offline regressions
@@ -42,6 +42,11 @@ jobs:
           python -B -m pytest tests/ -q
       - name: Verify macOS settings and the real core
         if: inputs.suite == 'full'
+        run: bash tests/macos_acceptance.sh
+      - name: Run the exact default CLI commands
+        if: inputs.suite == 'cli-defaults'
+        env:
+          DOCTOR_DEFAULTS_ONLY: '1'
         run: bash tests/macos_acceptance.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && inputs.suite == 'full'
