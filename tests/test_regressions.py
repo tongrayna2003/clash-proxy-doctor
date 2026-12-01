@@ -243,6 +243,14 @@ class PlatformTests(unittest.TestCase):
             writer.assert_not_called()
             setter.assert_not_called()
 
+    def test_mac_adapter_forwards_optional_device(self):
+        platform = mac.MacPlatform()
+        with mock.patch.object(mac, "tun_diagnostics", return_value={"utun_iface": "utun8"}) as native:
+            self.assertEqual(platform.tun_diagnostics()["utun_iface"], "utun8")
+            native.assert_called_once_with()
+            platform.tun_diagnostics_for("utun8")
+            native.assert_called_with("utun8")
+
     def test_nested_inactive_selector_route(self):
         proxies = {"AI": {"type": "Selector", "now": "Old", "all": ["Old", "Regions"]},
                    "Regions": {"type": "Selector", "now": "Fallback", "all": ["Fallback", "Desired"]},

@@ -371,8 +371,11 @@ class MacPlatform(CommonPlatform):
     ping_command = staticmethod(ping_command)
     wifi_info = staticmethod(wifi_info)
     default_route = staticmethod(default_route)
-    tun_diagnostics = staticmethod(lambda: tun_diagnostics())
-    tun_diagnostics_for = staticmethod(tun_diagnostics)
+    def tun_diagnostics(self):
+        return tun_diagnostics()
+
+    def tun_diagnostics_for(self, device):
+        return tun_diagnostics(device)
 
     def app_running(self):
         return verge_running() or bool(command("pgrep", "-ix", "mihomo|verge-mihomo", optional=True))
