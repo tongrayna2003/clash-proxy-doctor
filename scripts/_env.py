@@ -37,8 +37,8 @@ DEFAULTS = {
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
-PROXY_VARS = ("http_proxy", "https_proxy", "all_proxy",
-              "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
+PROXY_VARS = ("http_proxy", "https_proxy", "all_proxy", "no_proxy",
+              "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
 
 
 def _utf8_stdio() -> None:
@@ -390,7 +390,7 @@ def http_probe(url: str, proxy: str | None = None, timeout: float = 12,
     """curl 单次探测，返回 code/ttfb/total/kbps。proxy=None 表示裸连（TUN 下由网卡接管）。"""
     if proxy == "auto":
         proxy = (s or settings())["proxy"]
-    cmd = ["curl", "-s", "-o", os.devnull, "-m", str(timeout),
+    cmd = ["curl", "-q", "-s", "-o", os.devnull, "-m", str(timeout),
            "-A", UA,
            "-w", "%{http_code} %{time_starttransfer} %{time_total} %{speed_download}"]
     if proxy:

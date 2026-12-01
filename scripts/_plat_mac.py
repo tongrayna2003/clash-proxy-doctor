@@ -131,8 +131,9 @@ def _preferences(service, *, service_id=None, replace=None):
     try:
         return _native_preferences(service, service_id, replace, interactive=False)
     except _AuthorizationNeeded:
-        if os.geteuid() == 0 or not sys.stdin.isatty():
-            raise RuntimeError("精确恢复网络偏好需要系统授权，请在交互式终端重新执行") from None
+        desktop_user = os.stat("/dev/console").st_uid == os.geteuid()
+        if os.geteuid() == 0 or os.getenv("CI") == "true" or not (desktop_user or sys.stdin.isatty()):
+            raise RuntimeError("精确恢复网络偏好需要系统授权，请在已登录的 macOS 会话中重新执行") from None
         return _native_preferences(service, service_id, replace, interactive=True)
 
 
@@ -300,12 +301,13 @@ def system_proxy(action, port, settings, write_verge):
                 raise ValueError("没有可还原的系统代理快照")
             if saved["directory"] != directory:
                 raise ValueError("当前客户端配置目录与快照不同，请切回原目录")
-            _preferences(saved["service"], service_id=saved["id"])
-            if managed and proxy_state(saved["service"]) != saved["state"]:
+            _, raw = _preferences(saved["service"], service_id=saved["id"])
+            if managed and (raw != saved["raw"] or proxy_state(saved["service"]) != saved["state"]):
                 raise RuntimeError("由 Verge 管理，请退出 Verge 后再次运行 sysproxy restore")
             write_verge(settings, saved["verge"])
             if managed:
-                if proxy_state(saved["service"]) != saved["state"]:
+                if (_preferences(saved["service"], service_id=saved["id"])[1] != saved["raw"]
+                        or proxy_state(saved["service"]) != saved["state"]):
                     raise RuntimeError("Verge 代理状态已变化，快照已保留")
             else:
                 _restore_service(saved)

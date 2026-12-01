@@ -49,6 +49,12 @@ class PingTests(unittest.TestCase):
         self.assertIn("-M", linux.ping_command("x", 5, 100, True))
         self.assertNotIn("-D", linux.ping_command("x", 5, 100, True))
 
+    def test_no_ping_permission_reports_unknown(self):
+        with mock.patch.object(E.subprocess, "run", side_effect=PermissionError()):
+            answer = E.ping_host("127.0.0.1", count=1)
+        self.assertEqual(answer["error"], "PermissionError")
+        self.assertIsNone(answer["loss"])
+
 
 class FakeController(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -194,6 +200,24 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(mac.service_for_device(order, "en0"), "USB Ethernet")
         with self.assertRaises(RuntimeError):
             mac.service_for_device(order, "utun5")
+
+    def test_mac_wifi_on_another_device_and_redacted_ssid(self):
+        hardware = "Hardware Port: Ethernet\nDevice: en0\n\nHardware Port: Wi-Fi\nDevice: en4\n"
+        for value, wanted in (("Example network", {"ssid": "Example network"}), ("<redacted>", {})):
+            with mock.patch.object(mac, "command", side_effect=[hardware, "Current Wi-Fi Network: " + value]) as cmd:
+                self.assertEqual(mac.wifi_info(), wanted)
+                self.assertEqual(cmd.call_args.args, ("networksetup", "-getairportnetwork", "en4"))
+
+    def test_profile_uid_does_not_take_the_next_entry_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            vd = Path(folder)
+            (vd / "profiles").mkdir()
+            (vd / "profiles" / "other.yaml").touch()
+            (vd / "profiles.yaml").write_text("current: wanted\nitems:\n- uid: wanted\n- uid: other\n  file: other.yaml\n", encoding="utf-8")
+            self.assertIsNone(E.active_profile(vd))
+
+    def test_quoted_yaml_scalar_keeps_hash(self):
+        self.assertEqual(E.yaml_top("secret: 'example#value' # local\n", "secret"), "example#value")
 
     def test_helper_and_verdict_order(self):
         env = {"api_ok": True, "tun": "true", "tun_enable": False, "drift": ["drift"],

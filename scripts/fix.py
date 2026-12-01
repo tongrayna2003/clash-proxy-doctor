@@ -43,7 +43,7 @@ def _block_range(lines: list[str], key: str) -> tuple[int, int]:
     """返回顶层键 key 的 [起, 止) 行号（不含该键自身行）。"""
     start = None
     for i, l in enumerate(lines):
-        if re.match(rf"^{re.escape(key)}:\s*$", l):
+        if re.match(rf"^{re.escape(key)}:\s*(?:#.*)?$", l):
             start = i
             break
         if re.match(rf"^{re.escape(key)}:\s*\S", l):
@@ -291,6 +291,10 @@ def cmd_sniffer(s, arg):
     write_config(s, lambda t: yaml_set(t, "sniffer", "enable", "true" if on else "false"))
     patch_runtime(s, {"sniffing": on})
     ok, actual = E.api_ok("/configs", s=s)
+    if ok and actual.get("sniffing") is not on:
+        # A core started with the dispatcher disabled accepts PATCH but keeps it disabled.
+        cmd_reload(s, save_inputs=False)
+        ok, actual = E.api_ok("/configs", s=s)
     if not ok or actual.get("sniffing") is not on:
         raise RuntimeError("无法从运行时确认 sniffing，检查内核是否支持该字段")
     print(f"  复检：sniffing={on}")
