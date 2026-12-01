@@ -24,7 +24,7 @@ The default install creates a WorkBuddy skill under your home directory. Use `--
 | 目的 / Goal | 在仓库内运行 / Command | 行为 / Effect |
 | --- | --- | --- |
 | 快速体检 / Quick report | `python3 scripts/doctor.py --quick` | 展示六段，缩短 ICMP 采样，标明跳过的矩阵和带宽。 |
-| 完整体检 / Full report | `python3 scripts/doctor.py` | 比较显式代理与裸连/TUN；本地和代理各下载 10 MB。 |
+| 完整体检 / Full report | `python3 scripts/doctor.py` | 比较显式代理与裸连/TUN。本地和代理各下载 10 MB。 |
 | 当前出口 / Current exit | `python3 scripts/bench.py` | 当前链路延迟和一次 10 MB 带宽，保持所选节点。 |
 | 全组延迟 / Rank nodes | `python3 scripts/bench.py --all` | 仅用 GET delay 扫描，可指定 `--url`、`--times`、`--group`。 |
 | 实切带宽 / Switch and measure | `python3 scripts/bench.py --all --bw --yes` | 确认后切换、预热、下载，结束还原并读回原选择。 |
@@ -46,7 +46,7 @@ A quick or full diagnosis reads configuration and sends test traffic. A group la
 
 ### 扫描前后的主链 / Evidence of zero switching
 
-以下是 Intel Mac 上两次真实的 `E.chain()` 返回值。mihomo 的 AI 组含两个可拨测的测试出口，扫描前后都选择 DIRECT。两个候选均返回一次有效延迟。随后用显式确认的带宽模式实切 Local-A，测量结束后也读回了原选择。[原始运行记录](https://github.com/wulie0508-gif/clash-proxy-doctor/actions/runs/46690155697/job/142795018606)
+以下是 Intel Mac 上两次真实的 `E.chain()` 返回值。mihomo 的 AI 组含两个可拨测的测试出口，扫描前后都选择 DIRECT。两个候选均返回一次有效延迟。随后用显式确认的带宽模式实切 Local-A，测量结束后也读回了原选择。[原始运行记录](https://github.com/wulie0508-gif/clash-proxy-doctor/actions/runs/46692692245/job/142804145916)
 
 ```text
 Before bench.py --all   (['AI', 'DIRECT'], 'DIRECT')
@@ -55,7 +55,7 @@ After  bench.py --all   (['AI', 'DIRECT'], 'DIRECT')
 
 ![macOS 快速体检的实际终端输出，显示控制器、配置漂移和当前主链](docs/doctor-macos.png)
 
-截图取自同一台 Mac 的 `doctor.py --quick` 输出节选。配置要求启用 TUN，内核当时报告关闭。示例隐藏了网关地址，展示的是安装 helper 前的状态。
+截图节选自 Intel Mac 的 `doctor.py --quick` 实际输出。配置要求启用 TUN，内核当时报告关闭。示例隐藏了网关地址，展示的是安装 helper 前的状态。[截图运行记录](https://github.com/wulie0508-gif/clash-proxy-doctor/actions/runs/46690155697/job/142795018606)
 
 ## 配置 / Configuration
 
@@ -70,7 +70,11 @@ macOS 自动查找五种客户端目录布局。本机控制器不可达时，�
 
 ## 验证 / Verification
 
-离线测试只使用固定样本、临时目录和环回服务。安装 pytest 后可以断网执行。跨平台流水线另行运行原生集成验收。[macOS 实测记录](references/macos-validation.md)
+完整清单通过 17/17 项。图形界面 Chrome 通过系统代理、显式代理和 utun 打开 ChatGPT。[17 项验收与浏览器对照](references/macos-validation.md)
+
+离线测试只使用固定样本、临时目录和环回服务。安装 pytest 后可以断网执行。同一版本在 macOS、Windows、Ubuntu 各通过 35 项离线测试。
+
+All 17 native macOS acceptance checks passed. A separate Mac run exercised the documented commands with their default target and sample count. [Default CLI run](https://github.com/wulie0508-gif/clash-proxy-doctor/actions/runs/46693592632/job/142807375405)
 
 ```sh
 python3 -m pip install pytest

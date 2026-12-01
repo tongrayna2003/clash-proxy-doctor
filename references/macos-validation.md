@@ -1,55 +1,57 @@
-# macOS 验收矩阵
+# macOS 原生验收
 
-2026 年 12 月 1 日，原生验收在 Apple Silicon、macOS 15.8.2（24H232）上通过。测试使用 mihomo v1.19.34 和 Clash Verge Rev 2.5.10。30 项集成断言通过，macOS、Windows 和 Ubuntu 各通过 21 项离线回归。[三平台运行记录](https://github.com/wulie0508-gif/clash-proxy-doctor/actions/runs/46679770072)
+完整清单通过 17/17 项。图形界面 Chrome 通过系统代理、显式代理和 utun 打开 ChatGPT。运行时间为北京时间 2026 年 12 月 2 日，环境为 Intel Mac、macOS 15.7.9、mihomo v1.19.34、Clash Verge Rev 2.5.10。浏览器验收核对主文档状态、页面标题、最终域名和内核记录的入站类型。[完整运行记录](https://github.com/wulie0508-gif/clash-proxy-doctor/actions/runs/46692692245/job/142804145916)
 
-### 实际观测
-
-| 对象 | 运行结果 |
-| --- | --- |
-| 目录和控制器 | 隔离 HOME 中的五种目录按优先级命中。带密钥的 9090 内核、空密钥的 6170 内核均通过真实 HTTP 请求。体检复用了纠正后的地址，执行前后配置文件哈希一致。 |
-| 系统代理 | 默认路由 en0 对应 Ethernet。on/off 后分别读回 HTTP、HTTPS、SOCKS 和绕过列表。两个起点均精确还原：端点原本为空，以及已有服务器、混合启用状态与自定义绕过列表。重复 on 保留首次快照。 |
-| 授权与应用管理 | on/off 由运行器普通用户执行。精确写回系统偏好时，运行器使用了预授权的管理员上下文。真实 Clash Verge 进程配合隔离的已开启偏好，触发「由 Verge 管理」分支，配置未被改写，也未创建快照。 |
-| 网络可达 | 当次对 chatgpt.com 的普通 curl 请求和显式指定混合端口的请求均返回 HTTP 200。系统代理生效依据来自 networksetup 的读回值。 |
-| helper 和 utun | 缺少 helper 时得到「严重」结论。随后安装官方 helper，验证 `system/io.github.clash-verge-rev.clash-verge-rev.service` 已加载且可 kickstart。独立的特权测试内核创建了与运行配置同名的 UP utun；切换到 gvisor 和修改 MTU 后均已读回。 |
-| ping 与运行配置 | Darwin 环回 ping 返回了小数百分比和 RTT。超过出口 MTU 的实际 DF 探测被识别为需要分片。冷启动后开启嗅探、读取实际 sniffing，以及订阅热载均通过。 |
-
-宿主机提供有线接口。无线识别和隐藏 SSID 使用命令输出样本覆盖，实际无线网络与用户点击授权弹窗的体验仍需在个人 Mac 上验证。五种客户端目录使用受控配置样本，安装包与应用进程测试使用 Clash Verge Rev。集成脚本在临时 HOME 中生成本次使用的密钥，并校验官方发行包的 SHA-256。
-
-| 项目 | 原实现和问题 | 移植后的行为 | 验证入口 |
+| # | 验收项 | 结果 | 实际观测 |
 | --- | --- | --- | --- |
-| 配置目录 | 各系统共用候选列表，ClashX 单文件没有 DNS 输入。 | 按五种 Mac 客户端的约定顺序查找。Verge 根据同一条目的 UID 和 file 选订阅，单文件客户端从 config.yaml 读取 DNS，热载时只载入一次。 | 在独立 HOME 逐一创建五种目录，运行 `python3 scripts/_env.py` 和 `doctor.py --quick --json`。 |
-| 控制器 | 配置端口失效时报告不通；原体检的 TUN 读取还会丢失本次设置。 | 读取本地 `/version` 后在当前体检内复用纠正的端口。认证失败保留原服务，HTTP 响应正文和密钥不写入报告。 | 对真实内核运行 `curl /version`，再用 `CLASH_API=http://127.0.0.1:1 python3 scripts/doctor.py --quick --json`，核对当前订阅、运行 TUN 和出口组。 |
-| 系统代理 | 取服务列表的第二行，可能选中停用或非活动服务。只改了两种代理。 | 完整匹配默认路由接口与启用的服务名。先保存原始字段和 Verge 开关，分别改 HTTP、HTTPS、SOCKS 与绕过列表，读回复检。restore 使用服务 ID，能够恢复原来留空的字段。 | 运行 `fix.py sysproxy on`、重复 on、off、restore。对同一服务执行三个 networksetup getter 和 `-getproxybypassdomains`，比对快照与系统原始偏好。 |
-| TUN 与 helper | 仅对比文件和运行值，无法定位已缺失或未加载的服务。 | 检查 helper 路径、实际 launchd label、UP 的 utun 和内核设备。通过 `stack default` 选择 gvisor，读取完整 tun 后 PATCH，再读回。 | 先在缺少 helper 时运行 doctor；安装官方 helper 后用 `launchctl print`、`launchctl kickstart` 和 `ifconfig` 验证。用隔离的特权内核创建无默认路由的 utun，再运行 `fix.py show`。 |
-| ping 与 MTU | 小数丢包率误读成 0，macOS 等待时间错用 Linux 的单位，Linux 上的 -D 也不表示禁止分片。 | macOS 使用 `-D -W 2000`，Linux 使用 `-M do -W 2`。解析完整百分数、RTT、分片和报告 MTU。缺少观测时丢包率为 null。 | 实发本地不分片 ping 和超过出口 MTU 的报文，另用原始格式样本验证 100.0%、40.0% 与 `mtu=1492`。 |
-| 无线信息 | 固定调用 en0，可能把未连接提示当作 SSID。 | 从默认路由发现活动接口并读取 ipconfig、networksetup 和 system_profiler；有线、权限限制或系统隐藏 SSID 时返回空值。 | 在托管 Mac 核对实际硬件端口，在离线样本中验证带空格的服务名与已停用服务。 |
+| 1 | 环境发现 | 通过 | 临时 HOME 中识别五种目录布局。找到当前订阅、9090 控制器、17897 混合端口和 AI → DIRECT。空密钥的独立内核通过 6170 发现。 |
+| 2 | 快速体检 | 通过 | 六段均有标题，矩阵和带宽注明跳过，耗时 8.95 秒。配置目录执行前后哈希一致。 |
+| 3 | 完整体检 | 通过 | 五个目标分别测显式代理和直连/TUN。串行运行两次 10 MB 下载，生成含严重度的结论。 |
+| 4 | 当前节点测速 | 通过 | 延迟探测成功，当前出口 10 MB 实测速率 62,134 KB/s，主链保持原值。 |
+| 5 | 全组零切换 | 通过 | 两个测试节点均取得有效延迟。扫描前后两次 E.chain() 完全一致，原始返回值见下方。 |
+| 6 | 未确认实切 | 通过 | bench.py --all --bw 以退出码 3 拒绝执行，提示 --yes。 |
+| 7 | 已确认实切 | 通过 | 实切 Local-A，测得 60,368 KB/s。结束时读取选择组，已还原 AI → DIRECT。 |
+| 8 | fix.py show | 通过 | 运行时、config.yaml 和 profiles/Merge.yaml 各自读出 MTU 1500。 |
+| 9 | 自动 MTU | 通过 | fix.py mtu auto 写入 1496，内核与两份文件一致。运行时 enable=true。 |
+| 10 | 系统代理浏览器 | 通过 | Chrome 主文档返回 200，内核入站类型为 HTTPS。 |
+| 11 | 精确还原 | 通过 | 重复 on 保留首份快照，off 保留端点。还原了原本空置的端点，也还原了预设代理的混合开关、服务器、端口和自定义绕过列表。 |
+| 12 | 热载 | 通过 | 实际内核接受合并后的配置，重新读取运行状态成功。 |
+| 13 | TUN 与显式代理浏览器 | 通过 | 目标主机路由指向真实 UP 的 utun，Chrome 主文档返回 200。显式代理返回 200。 |
+| 14 | 无内核 | 通过 | 内核启动前用 CLASH_API=http://127.0.0.1:1 运行两个入口。doctor 报告「阻断」，fix show 提示检查内核、端口和密钥。 |
+| 15 | 离线测试与编译 | 通过 | macOS、Ubuntu、Windows 各通过 35 项 pytest 测试。CI 编译全部运行脚本。测试只用样本、临时目录和环回服务。 |
+| 16 | 脱敏 | 通过 | 敏感标识、私人路径与凭据模式扫描通过。保留原手册全部标题层级、表格行和历史测量，公开手册共 1,416 行。 |
+| 17 | 从零安装 | 通过 | 在全新 HOME 运行 ./install.sh，使用默认安装的 doctor。再运行 --bin 并验证三个命令入口。 |
 
-在仓库的 **Actions → Platform verification → Run workflow** 中选择 `full`，可在一次性运行器重做验收。选择 `inventory` 只检查系统工具、活动网络服务和环回 ping。集成脚本限定在 GitHub 托管的临时 Mac 上执行。
+## 默认命令复跑
 
-### 在 Mac 上复核
+在另一台 Intel Mac 上直接执行 README 中的命令，保留默认目标 chatgpt.com 和三次延迟采样。终端版快速体检耗时 9.41 秒，输出六段和结论。完整版输出带宽与结论。当前出口的 10 MB 下载成功，全组扫描保持原选择，确认实切后两个测试节点都测得带宽，最终选择回到 AI → DIRECT。[默认命令原始记录](https://github.com/wulie0508-gif/clash-proxy-doctor/actions/runs/46693592632/job/142807375405)
 
-在仓库目录打开终端。以下命令读取当前状态。服务名由默认路由反查，可包含空格。
+## 零切换证据
 
-```sh
-python3 scripts/_env.py
-python3 scripts/fix.py show
-svc=$(python3 -B -c 'import sys; sys.path.insert(0, "scripts"); import _plat_mac as m; print(m.active_service())')
-networksetup -getwebproxy "$svc"
-networksetup -getsecurewebproxy "$svc"
-networksetup -getsocksfirewallproxy "$svc"
-networksetup -getproxybypassdomains "$svc"
-ifconfig -l
-ping -n -D -c 3 -W 2000 -s 1200 127.0.0.1
+全套验收的 AI 组含两个连接同一测试上游的 HTTP 出口。全组延迟扫描对同一环回目标各测一次，带宽从外部端点下载 10 MB。默认命令复跑另行使用真实网站目标。表中的吞吐用于核对测速过程。
+
+```text
+E.chain() before: (['AI', 'DIRECT'], 'DIRECT')
+E.chain() after:  (['AI', 'DIRECT'], 'DIRECT')
 ```
 
-要复核系统代理写入，先记录上述四项服务设置。在测试网络上依次执行以下命令，并在每次操作后重新读取四项设置。最后一次应恢复第一次读到的启用标志、服务器、端口及绕过列表。
+离线控制器用例逐条核对了 API 方法。扫描中的所有请求均为 GET，每个节点对应一次 delay 调用。已确认的实切测试另行验证还原。[离线回归](../tests/test_regressions.py)
 
-```sh
-python3 scripts/fix.py sysproxy on
-python3 scripts/fix.py sysproxy off
-python3 scripts/fix.py sysproxy restore
-```
+## 浏览器与路由
 
-### 验收依据
+| 浏览器设置 | example.com 主文档 HTTP | 内核入站 | chatgpt.com 主文档 HTTP | 内核入站 |
+| --- | --- | --- | --- | --- |
+| macOS 系统代理 | 200 | HTTPS | 200 | HTTPS |
+| 显式混合端口 | 200 | HTTPS | 200 | HTTPS |
+| TUN 主机路由 | 200 | Tun | 200 | Tun |
 
-Apple 的 BSD ping 手册规定 `-D` 设置禁止分片位，`-W` 使用毫秒。不同 Clash Verge 版本的服务标签和 helper 布局存在差异，诊断按实际安装与加载状态选择。mihomo 的状态读取和修改使用其控制器 API。[Apple ping 手册](https://github.com/apple-oss-distributions/network_cmds/blob/main/ping.tproj/ping.8) · [Clash Verge 服务源码](https://github.com/clash-verge-rev/clash-verge-service/blob/main/src/service/mod.rs) · [mihomo API](https://wiki.metacubex.one/api/)
+系统代理取当前活动网络服务的配置。显式代理使用 127.0.0.1:17897。TUN 测试关闭浏览器的应用层代理，将两个测试域名分别映射到该内核分配的 fake IP，只为这两个地址创建临时 utun 路由。每个目标分别核对系统路由和内核连接，随后删除测试路由。前一轮无头 Chrome 在同样三条路径均收到 ChatGPT 的 HTTP 403，同轮两个 curl 请求均收到 HTTP 200。[无头 Chrome 与 curl 的原始对照](https://github.com/wulie0508-gif/clash-proxy-doctor/actions/runs/46691319319/job/142799220206)
+
+## 平台边界与复现
+
+- Apple Silicon 在 macOS 15.8.2 上通过早期 30 项原生断言，覆盖实际 helper、服务加载、utun、代理原样还原、控制器和配置操作。[Apple Silicon 原生记录](https://github.com/wulie0508-gif/clash-proxy-doctor/actions/runs/46679770072/job/142757598382)
+- 托管 Mac 的活动接口为 Ethernet/en0、物理 MTU 为 1500。实际有线连接省略 SSID。无线的 SSID、信号、速率和系统隐藏 SSID 分支使用命令输出样本验证。托管环境未覆盖物理 Wi-Fi、已有认证代理的钥匙串交互，以及用户手动点击授权窗口。
+- 主机运行官方 Verge GUI 和签名 helper。缺少 helper 时，doctor 实际给出「严重」。安装后通过 launchctl print 和 kickstart 核对实际服务，再与内核报告的 utun 设备名比对。无交互运行器使用预授权管理员上下文做精确还原，其余 CLI 验收调用使用普通用户权限。
+- Windows 对照了移植前后 18 组 ping 命令参数及 netsh 无线查询，两次环回实测均为 3 发 3 收。新增的网关、设备和密钥状态提示会改变部分终端文本。Linux 另用两个本地真实内核验证了 DNS、当前出口测速和实切还原。
+- 三份 Darwin ping 原始样本保留系统格式，网关统一替换为文档示例地址。Windows 中文样本保留 CP936 字节。官方发布包在运行前检查 SHA-256。[ping 样本回归](../tests/test_ping_parse.py) · [原生验收脚本](../tests/macos_acceptance.py)
+- 在仓库 Actions 的 Platform verification 中选择 full 和 Mac 镜像，可重做全套验收。cli-defaults 复跑上述原样命令。inventory 读取系统环境。为修改代理和创建可回收的测试 utun，原生写入脚本仅在一次性 GitHub 托管 Mac 上执行。[工作流](../.github/workflows/verify.yml) · [使用说明](../docs/macos.md)

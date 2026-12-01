@@ -2,7 +2,8 @@
 
 ## 0.2.0 · macOS 移植
 
-- 新增 Darwin、Windows、Linux 平台接口。macOS 从默认路由发现网络服务、网关和物理 MTU，按活动接口读取 Wi-Fi；有线连接省略 SSID。
+- Intel macOS 15.7.9 清单通过 17/17 项，快速体检实测 8.95 秒。完整表记录每个命令、浏览器主文档 HTTP 状态和内核入站，另附 Apple Silicon 的 30 项原生断言。[验收表](references/macos-validation.md)
+- 新增 Darwin、Windows、Linux 平台接口。macOS 从默认路由发现网络服务、网关和物理 MTU，按活动接口读取 Wi-Fi。有线连接省略 SSID。
 - Darwin ping 解析小数丢包率、RTT 和分片信息，系统报告路径 MTU 时结束阶梯探测。Linux 使用 iputils 的禁止分片参数。
 - macOS 系统代理支持 HTTP、HTTPS、SOCKS、绕过列表、首份快照和精确还原。TUN 诊断读取 helper、launchd 和内核运行设备。macOS 默认栈为 gvisor。
 - 体检保持只读。测速支持按当前出口和组比较，组带宽测试需要显式确认。配置变更先备份，TUN 更新合并运行中的完整配置。
