@@ -50,6 +50,17 @@ def check(label, condition):
     print("PASS", label, flush=True)
 
 
+measured_failures = []
+
+
+def measure(label, condition):
+    if condition:
+        check(label, True)
+    else:
+        measured_failures.append(label)
+        print("FAIL", label, flush=True)
+
+
 class DelayTarget(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(204)
@@ -67,18 +78,18 @@ def bench_checks():
         try:
             current = E.chain()
             one = json.loads(cli("bench.py", "--times", "1", "--url", url, "--json"))
-            check("04 current node delay + 10 MB, unchanged chain", one["current"]["ok"] == 1
+            measure("04 current node delay + 10 MB, unchanged chain", one["current"]["ok"] == 1
                   and one["current"]["kbps"] > 0 and E.chain() == current)
             print("04 current bandwidth KB/s:", one["current"]["kbps"])
             before = E.chain()
             rows = json.loads(cli("bench.py", "--all", "--times", "1", "--url", url, "--json"))["rows"]
             after = E.chain()
             print("05 E.chain() before:", repr(before), "after:", repr(after))
-            check("05 zero-switch group scan", len(rows) == 2 and all(x["ok"] == 1 for x in rows) and before == after)
+            measure("05 zero-switch group scan", len(rows) == 2 and all(x["ok"] == 1 for x in rows) and before == after)
             refused = subprocess.run([sys.executable, str(ROOT / "scripts/bench.py"), "--all", "--bw"], capture_output=True, text=True)
-            check("06 --all --bw refuses before network access", refused.returncode == 3 and "--yes" in refused.stderr)
+            measure("06 --all --bw refuses before network access", refused.returncode == 3 and "--yes" in refused.stderr)
             bw = json.loads(cli("bench.py", "--all", "--bw", "--yes", "--top", "1", "--times", "1", "--url", url, "--json"))
-            check("07 confirmed node switch, bandwidth and original selector restored",
+            measure("07 confirmed node switch, bandwidth and original selector restored",
                   len(bw["bw_rows"]) == 1 and bw["bw_rows"][0]["kbps"] > 0 and E.chain() == before)
             print("07 switched node:", bw["bw_rows"][0]["node"], "KB/s:", bw["bw_rows"][0]["kbps"], "restored:", repr(E.chain()))
         finally:
@@ -292,12 +303,12 @@ try:
     duration = time.monotonic() - start
     quick_text = cli.stderr
     print(f"02 quick elapsed: {duration:.2f}s")
-    check("02 all six quick sections under 40 seconds", duration < 40 and all(f"{i}. " in quick_text for i in range(1, 7)))
+    measure("02 all six quick sections under 40 seconds", duration < 40 and all(f"{i}. " in quick_text for i in range(1, 7)))
     excerpt = [line for line in quick_text.splitlines() if line.strip() and not line.startswith("=")]
     excerpt = "\n".join(excerpt[:18]).replace(str(home), "~").replace(gateway, "<gateway>")
     native_browser.screenshot(scratch, "$ python3 scripts/doctor.py --quick\n" + excerpt)
     full = json.loads(cli("doctor.py", "--json"))
-    check("03 full matrix, two bandwidth results and graded verdict", len(full["matrix"]) == 5
+    measure("03 full matrix, two bandwidth results and graded verdict", len(full["matrix"]) == 5
           and len(full["bandwidth"]) == 2 and full["verdict"]
           and all(v[0] in ("阻断", "致命", "严重", "注意", "提示", "正常") for v in full["verdict"]))
     check("read-only doctor CLI reuses the corrected port for runtime TUN and chain",
@@ -310,7 +321,7 @@ try:
     check("native oversized DF probe", oversize["df"])
 
     show = cli("fix.py", "show")
-    check("08 runtime, config and Merge MTU agree", "mtu=1500" in show and show.count("tun.mtu=1500") == 2)
+    measure("08 runtime, config and Merge MTU agree", "mtu=1500" in show and show.count("tun.mtu=1500") == 2)
     service = mac.active_service()
     identity, original_raw = mac._preferences(service)
     original_state = mac.proxy_state(service)
@@ -369,7 +380,7 @@ try:
     cli("fix.py", "mtu", "auto")
     cfg = E.tun_config()
     persisted = [fix.block_get(f.read_text(encoding="utf-8"), "tun", "mtu") for f in (config, vd / "profiles/Merge.yaml")]
-    check("09 mtu auto matches both files and preserves live TUN", cfg["enable"] and persisted == [str(cfg["mtu"])] * 2)
+    measure("09 mtu auto matches both files and preserves live TUN", cfg["enable"] and persisted == [str(cfg["mtu"])] * 2)
     print("09 auto MTU:", cfg["mtu"], "TUN enabled:", cfg["enable"])
     addresses = run("dig", "@127.0.0.1", "-p", "15353", "+short", "chatgpt.com", "A").splitlines()
     fake = next(ip for ip in addresses if ipaddress.ip_address(ip) in ipaddress.ip_network("198.18.0.0/16"))
@@ -389,9 +400,11 @@ try:
     check_verge_ui()
     for lane in ("system", "explicit", "utun"):
         observation = browser_results[lane]
-        check("10/13 Chrome opened ChatGPT via " + lane,
+        measure("10/13 Chrome opened ChatGPT via " + lane,
               200 in observation["http"] and "chatgpt" in observation["title"].lower()
               and any(("tun" in v.casefold()) == (lane == "utun") for v in observation["core_inbound"]))
+    if measured_failures:
+        raise AssertionError("Failed acceptance checks: " + ", ".join(measured_failures))
 finally:
     try:
         if original_proxy is not None:

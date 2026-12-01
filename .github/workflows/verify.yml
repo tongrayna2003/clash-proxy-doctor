@@ -8,10 +8,10 @@ on:
         default: full
         options: [full, inventory]
       macos_image:
-        description: Apple Silicon runner
+        description: Native macOS runner
         type: choice
         default: macos-15
-        options: [macos-15, macos-26]
+        options: [macos-15, macos-26, macos-15-intel, macos-26-intel]
 permissions:
   contents: read
 jobs:
@@ -19,7 +19,7 @@ jobs:
     runs-on: ${{ inputs.macos_image }}
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Inspect native tools and the default service
         shell: bash
         run: |
@@ -30,7 +30,7 @@ jobs:
           route -n get default | awk '/interface:/ {print}'
           networksetup -listnetworkserviceorder
           ping -n -D -c 1 -W 2000 -s 1200 127.0.0.1
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: inputs.suite == 'full'
         with:
           python-version: '3.12'
@@ -43,7 +43,7 @@ jobs:
       - name: Verify macOS settings and the real core
         if: inputs.suite == 'full'
         run: bash tests/macos_acceptance.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && inputs.suite == 'full'
         with:
           name: macos-evidence
@@ -60,8 +60,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.9'
       - run: |
