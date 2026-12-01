@@ -1,6 +1,19 @@
 # macOS 验收矩阵
 
-验证分为系统命令、真实内核和离线回归。集成脚本使用临时 HOME、生成的短期控制器密钥和一次性网络服务设置。每次运行都会验证下载的 mihomo 与 Clash Verge 磁盘映像的 SHA-256。宿主机为 GitHub 托管的 Apple Silicon Mac。
+2026 年 12 月 1 日，原生验收在 Apple Silicon、macOS 15.8.2（24H232）上通过。测试使用 mihomo v1.19.34 和 Clash Verge Rev 2.5.10。30 项集成断言通过，macOS、Windows 和 Ubuntu 各通过 21 项离线回归。[三平台运行记录](https://github.com/wulie0508-gif/clash-proxy-doctor/actions/runs/46680832035)
+
+### 实际观测
+
+| 对象 | 运行结果 |
+| --- | --- |
+| 目录和控制器 | 隔离 HOME 中的五种目录按优先级命中。带密钥的 9090 内核、空密钥的 6170 内核均通过真实 HTTP 请求。体检复用了纠正后的地址，执行前后配置文件哈希一致。 |
+| 系统代理 | 默认路由 en0 对应 Ethernet。on/off 后分别读回 HTTP、HTTPS、SOCKS 和绕过列表。两个起点均精确还原：端点原本为空，以及已有服务器、混合启用状态与自定义绕过列表。重复 on 保留首次快照。 |
+| 授权与应用管理 | on/off 由运行器普通用户执行。精确写回系统偏好时，运行器使用了预授权的管理员上下文。真实 Clash Verge 进程配合隔离的已开启偏好，触发「由 Verge 管理」分支，配置未被改写，也未创建快照。 |
+| 网络可达 | 当次对 chatgpt.com 的普通 curl 请求和显式指定混合端口的请求均返回 HTTP 200。系统代理生效依据来自 networksetup 的读回值。 |
+| helper 和 utun | 缺少 helper 时得到「严重」结论。随后安装官方 helper，验证 `system/io.github.clash-verge-rev.clash-verge-rev.service` 已加载且可 kickstart。独立的特权测试内核创建了与运行配置同名的 UP utun；切换到 gvisor 和修改 MTU 后均已读回。 |
+| ping 与运行配置 | Darwin 环回 ping 返回了小数百分比和 RTT。超过出口 MTU 的实际 DF 探测被识别为需要分片。冷启动后开启嗅探、读取实际 sniffing，以及订阅热载均通过。 |
+
+宿主机提供有线接口。无线识别和隐藏 SSID 使用命令输出样本覆盖，实际无线网络与用户点击授权弹窗的体验仍需在个人 Mac 上验证。五种客户端目录使用受控配置样本，安装包与应用进程测试使用 Clash Verge Rev。集成脚本在临时 HOME 中生成本次使用的密钥，并校验官方发行包的 SHA-256。
 
 | 项目 | 原实现和问题 | 移植后的行为 | 验证入口 |
 | --- | --- | --- | --- |
@@ -12,6 +25,30 @@
 | 无线信息 | 固定调用 en0，可能把未连接提示当作 SSID。 | 从硬件端口发现 Wi-Fi 接口；有线、权限限制或系统隐藏 SSID 时返回空值。 | 在托管 Mac 核对实际硬件端口，在离线样本中验证带空格的服务名与已停用服务。 |
 
 在仓库的 **Actions → Platform verification → Run workflow** 中选择 `full`，可在一次性运行器重做验收。选择 `inventory` 只检查系统工具、活动网络服务和环回 ping。集成脚本限定在 GitHub 托管的临时 Mac 上执行。
+
+### 在 Mac 上复核
+
+在仓库目录打开终端。以下命令读取当前状态。服务名由默认路由反查，可包含空格。
+
+```sh
+python3 scripts/_env.py
+python3 scripts/fix.py show
+svc=$(python3 -B -c 'import sys; sys.path.insert(0, "scripts"); import _plat_mac as m; print(m.active_service())')
+networksetup -getwebproxy "$svc"
+networksetup -getsecurewebproxy "$svc"
+networksetup -getsocksfirewallproxy "$svc"
+networksetup -getproxybypassdomains "$svc"
+ifconfig -l
+ping -n -D -c 3 -W 2000 -s 1200 127.0.0.1
+```
+
+要复核系统代理写入，先记录上述四项服务设置。在测试网络上依次执行以下命令，并在每次操作后重新读取四项设置。最后一次应恢复第一次读到的启用标志、服务器、端口及绕过列表。
+
+```sh
+python3 scripts/fix.py sysproxy on
+python3 scripts/fix.py sysproxy off
+python3 scripts/fix.py sysproxy restore
+```
 
 ### 验收依据
 
