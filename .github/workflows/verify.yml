@@ -1,0 +1,50 @@
+name: Platform verification
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Checks to run
+        type: choice
+        default: full
+        options: [full, inventory]
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect native tools and the default service
+        shell: bash
+        run: |
+          set -eu
+          sw_vers
+          uname -sm
+          command -v networksetup launchctl ifconfig route ping
+          route -n get default | awk '/interface:/ {print}'
+          networksetup -listnetworkserviceorder
+          ping -n -D -c 1 -W 2000 -s 1200 127.0.0.1
+      - uses: actions/setup-python@v5
+        if: inputs.suite == 'full'
+        with:
+          python-version: '3.12'
+      - name: Run offline regressions
+        if: inputs.suite == 'full'
+        run: python -B -m unittest discover -s tests -v
+      - name: Verify macOS settings and the real core
+        if: inputs.suite == 'full'
+        run: bash tests/macos_acceptance.sh
+  regression:
+    if: inputs.suite == 'full'
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.9'
+      - run: python -B -m unittest discover -s tests -v
