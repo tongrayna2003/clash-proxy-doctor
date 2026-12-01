@@ -25,8 +25,9 @@ import urllib.request
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-import _platforms
-PLATFORM = _platforms.load()
+from _plat import PLAT
+from _plat_base import parse_ping
+PLATFORM = PLAT
 
 DEFAULTS = {
     "api": "http://127.0.0.1:9097",
@@ -57,7 +58,7 @@ _utf8_stdio()
 
 def candidate_dirs() -> list[Path]:
     env = os.environ.get("CLASH_VERGE_DIR")
-    return ([Path(env).expanduser()] if env else []) + PLATFORM.candidate_dirs(Path.home())
+    return ([Path(env).expanduser()] if env else []) + PLAT.verge_dirs()
 
 
 def verge_dir() -> Path | None:
@@ -448,36 +449,12 @@ def connections(s: dict | None = None) -> dict:
 # ---------------------------------------------------------------- 网络接口信息
 
 def wifi_info() -> dict:
-    return PLATFORM.wifi_info()
-
-
-def parse_ping(text, count, *, completed=True):
-    summary = re.search(r"(\d+)\s+packets transmitted,\s*(\d+)\s+(?:packets )?received", text, re.I)
-    replies = [line for line in text.splitlines() if re.search(r"\bttl[=:]\s*\d+", line, re.I)]
-    sent, recv = (int(summary[1]), int(summary[2])) if summary else (count, len(replies))
-    loss_match = re.search(r"(\d+(?:\.\d+)?)\s*%\s*packet\s+loss", text, re.I)
-    if not loss_match:
-        loss_match = re.search(r"(\d+(?:\.\d+)?)\s*%", text)
-    df = bool(re.search(r"message too long|frag(?:mentation)? needed|need to frag|packet too (?:big|large)|\bDF\b", text, re.I))
-    mtu = re.search(r"\bmtu\s*[=:]?\s*(\d+)", text, re.I)
-    loss = round(float(loss_match[1])) if loss_match else None
-    if loss is None and sent and (summary or (completed and replies and not df)):
-        loss = round(100 * (sent - recv) / sent)
-    times = []
-    for line in replies:
-        match = re.search(r"[=<]\s*(\d+(?:\.\d+)?)\s*ms\b", line, re.I)
-        if match:
-            times.append(float(match[1]))
-    rtt = re.search(r"(?:round-trip|rtt).*?=\s*[\d.]+/([\d.]+)/", text, re.I)
-    avg = float(rtt[1]) if rtt else (sum(times) / len(times) if times else None)
-    return {"sent": sent if summary or loss is not None else None, "recv": recv, "loss": loss,
-            "avg": round(avg, 3) if avg is not None else None, "df": df,
-            "reported_mtu": int(mtu[1]) if mtu else None}
+    return PLAT.wifi_info()
 
 
 def ping_host(host: str, count: int = 5, size: int | None = None,
               nofrag: bool = False, timeout: int = 12) -> dict:
-    cmd = PLATFORM.ping_command(host, count, size, nofrag)
+    cmd = PLAT.ping_cmd(count, size, nofrag) + [host]
     try:
         proc = subprocess.run(cmd, capture_output=True, timeout=timeout, env={**os.environ, "LC_ALL": "C"})
         out, err, complete = proc.stdout, proc.stderr, True
@@ -486,7 +463,7 @@ def ping_host(host: str, count: int = 5, size: int | None = None,
     except OSError as exc:
         return {**parse_ping("", count, completed=False), "error": type(exc).__name__}
     text = ((out or b"") + b"\n" + (err or b"")).decode("utf-8", "replace")
-    return parse_ping(text, count, completed=complete)
+    return PLAT.parse_ping(text, count) if complete else parse_ping(text, count, completed=False)
 
 
 def resolve(domain: str) -> str | None:
@@ -523,6 +500,9 @@ if __name__ == "__main__":
     print(f"当前订阅   : {public_text(s['profile'].name, s['secret']) if s['profile'] else '未找到'}")
     print(f"控制器     : {endpoint(s['api'])}  secret={'已设置' if s['secret'] else '为空'}")
     print(f"混合端口   : {s['mixed_port'] or '未识别'}")
+    wifi = PLAT.wifi_info()
+    if wifi.get("ssid"):
+        print("无线 SSID  : " + public_text(wifi["ssid"], s["secret"]))
     print(f"内核       : {'连通 ' + str(ver) if ok else '不通 ' + ver}")
     print(f"TUN / 系统代理 : {s['tun']} / {s['sysproxy']}")
     print(f"主链       : {public_text(' → '.join(chain(s=s)[0]), s['secret']) or '未识别'}")

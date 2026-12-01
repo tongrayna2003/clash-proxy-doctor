@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import native_browser
 import json
 import os
 import plistlib
@@ -17,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import _env as E
 import _plat_mac as mac
+import fix
 
 if __name__ != "__main__" or sys.platform != "darwin" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
     raise SystemExit("Run via tests/macos_acceptance.sh on a disposable GitHub-hosted Mac")
@@ -31,8 +36,9 @@ def cli(script, *args, env=None, preauthorized=False):
     if preauthorized:
         cmd = ["sudo", "-n", "/usr/bin/env", "HOME=" + str(home), *cmd]
     result = subprocess.run(cmd, env=env, capture_output=True, text=True,
-                            timeout=300 if script == "doctor.py" else 45)
+                            timeout=300 if script == "doctor.py" else 130)
     assert token not in result.stdout + result.stderr, "CLI disclosed its controller credential"
+    cli.stderr = result.stderr
     if result.returncode:
         raise RuntimeError(f"{script} {' '.join(args)} exited {result.returncode}: " + result.stderr[-500:])
     return result.stdout
@@ -42,6 +48,60 @@ def check(label, condition):
     if not condition:
         raise AssertionError(label)
     print("PASS", label, flush=True)
+
+
+class DelayTarget(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(204)
+        self.end_headers()
+    do_HEAD = do_GET
+    def log_message(self, *args):
+        pass
+
+
+def bench_checks():
+    with ThreadingHTTPServer(("127.0.0.1", 0), DelayTarget) as target:
+        thread = threading.Thread(target=target.serve_forever, daemon=True)
+        thread.start()
+        url = f"http://127.0.0.1:{target.server_port}/check"
+        try:
+            current = E.chain()
+            one = json.loads(cli("bench.py", "--times", "1", "--url", url, "--json"))
+            check("04 current node delay + 10 MB, unchanged chain", one["current"]["ok"] == 1
+                  and one["current"]["kbps"] > 0 and E.chain() == current)
+            print("04 current bandwidth KB/s:", one["current"]["kbps"])
+            before = E.chain()
+            rows = json.loads(cli("bench.py", "--all", "--times", "1", "--url", url, "--json"))["rows"]
+            after = E.chain()
+            print("05 E.chain() before:", repr(before), "after:", repr(after))
+            check("05 zero-switch group scan", len(rows) == 2 and all(x["ok"] == 1 for x in rows) and before == after)
+            refused = subprocess.run([sys.executable, str(ROOT / "scripts/bench.py"), "--all", "--bw"], capture_output=True, text=True)
+            check("06 --all --bw refuses before network access", refused.returncode == 3 and "--yes" in refused.stderr)
+            bw = json.loads(cli("bench.py", "--all", "--bw", "--yes", "--top", "1", "--times", "1", "--url", url, "--json"))
+            check("07 confirmed node switch, bandwidth and original selector restored",
+                  len(bw["bw_rows"]) == 1 and bw["bw_rows"][0]["kbps"] > 0 and E.chain() == before)
+            print("07 switched node:", bw["bw_rows"][0]["node"], "KB/s:", bw["bw_rows"][0]["kbps"], "restored:", repr(E.chain()))
+        finally:
+            target.shutdown()
+
+
+browser_results = {}
+def check_browser(lane, options):
+    observation = native_browser.browse(scratch / ("browser-" + lane), options)
+    browser_results[lane] = observation
+    print("BROWSER", lane, json.dumps(observation, ensure_ascii=False), flush=True)
+
+
+def capture_ping(name, *args):
+    from subprocess import STDOUT, PIPE
+    proc = subprocess.run(["ping", "-n", *args], stderr=STDOUT, stdout=PIPE, timeout=12)
+    text = proc.stdout.decode("utf-8", "replace")
+    # Fixtures preserve ping's native grammar and timings; publish only documentation IPs.
+    text = re.sub(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])",
+                  lambda m: m[0] if m[0] == "127.0.0.1" else "192.0.2.1", text)
+    fixture_dir = Path(os.environ["RUNNER_TEMP"]) / "ping-fixtures"
+    fixture_dir.mkdir(exist_ok=True)
+    (fixture_dir / (name + ".txt")).write_text(text, encoding="utf-8")
 
 
 def digest(folder):
@@ -115,7 +175,8 @@ for folder in reversed(dirs):
 check("ClashX single-file DNS source", E.active_profile(dirs[-1]) == dirs[-1] / "config.yaml")
 vd = dirs[0]
 (vd / "profiles").mkdir()
-(vd / "profiles/active.yaml").write_text("dns:\n  enable: false\n", encoding="utf-8")
+(vd / "profiles/active.yaml").write_text("# Isolated subscription fixture\n", encoding="utf-8")
+(vd / "profiles/Merge.yaml").write_text("tun:\n  enable: false\n  stack: system\n  mtu: 1500\n", encoding="utf-8")
 (vd / "profiles.yaml").write_text("current: chosen\nitems:\n- uid: chosen\n  file: active.yaml\n", encoding="utf-8")
 (vd / "verge.yaml").write_text("enable_tun_mode: true\nenable_system_proxy: false\n", encoding="utf-8")
 token = secrets.token_urlsafe(24)
@@ -128,6 +189,14 @@ secret: '{token}'
 mode: rule
 log-level: warning
 geo-auto-update: false
+dns:
+  enable: true
+  listen: 127.0.0.1:15353
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  nameserver: [system]
+  fallback-filter:
+    geoip: false
 tun:
   enable: false
   stack: system
@@ -135,12 +204,15 @@ tun:
   mtu: 1500
   auto-route: false
   auto-detect-interface: false
+proxies:
+  - {{name: Local-A, type: http, server: 127.0.0.1, port: 17898}}
+  - {{name: Local-B, type: http, server: 127.0.0.1, port: 17898}}
 proxy-groups:
   - name: AI
     type: select
-    proxies: [DIRECT, REJECT]
+    proxies: [DIRECT, Local-A, Local-B]
 rules:
-  - MATCH,DIRECT
+  - MATCH,AI
 """
 config.write_text(base, encoding="utf-8")
 check("Verge directory, current subscription, controller and mixed port", E.settings()["profile"].name == "active.yaml"
@@ -149,6 +221,10 @@ run("ls", str(config), str(vd / "verge.yaml"), str(vd / "profiles.yaml"))
 core_home = scratch / "core"
 core_home.mkdir()
 # The isolated test core owns the test utun. No default route is installed.
+negative_env = dict(os.environ, CLASH_API="http://127.0.0.1:1")
+absent = json.loads(cli("doctor.py", "--quick", "--json", env=negative_env))
+check("14 missing core: readable doctor and fix show", absent["verdict"][0][0] == "阻断"
+      and "控制器不可达" in cli("fix.py", "show", env=negative_env))
 core = subprocess.Popen(["sudo", "-n", str(scratch / "mihomo"), "-d", str(core_home), "-f", str(config)],
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 original_proxy = None
@@ -163,7 +239,7 @@ try:
                   input='header = "Authorization: Bearer ' + token + '"\n')
     print("mihomo version", json.loads(version)["version"])
     open_cfg = scratch / "empty-secret.yaml"
-    open_cfg.write_text("external-controller: 127.0.0.1:6170\nmixed-port: 0\nsecret: ''\nrules:\n  - MATCH,DIRECT\n", encoding="utf-8")
+    open_cfg.write_text("external-controller: 127.0.0.1:6170\nmixed-port: 17898\nsecret: ''\nrules:\n  - MATCH,DIRECT\n", encoding="utf-8")
     open_home = scratch / "empty-secret-core"
     open_home.mkdir()
     with subprocess.Popen([str(scratch / "mihomo"), "-d", str(open_home), "-f", str(open_cfg)],
@@ -177,13 +253,27 @@ try:
             public["api"] = "http://127.0.0.1:1"
             check("empty-secret live core discovered on port 6170",
                   E.discover_controller(public)[0] and public["api"].endswith(":6170"))
+            bench_checks()
         finally:
             open_core.terminate()
     alternate = dict(os.environ, CLASH_API="http://127.0.0.1:1")
     result = cli("_env.py", env=alternate)
     check("controller fallback kept in this process", "已自动纠正控制器地址为 http://127.0.0.1:9090" in result)
+    check("01 environment shows profile, mixed port and complete current chain", "active.yaml" in result
+          and "17897" in result and "AI → DIRECT" in result and str(vd) in result)
     files = digest(vd)
+    start = time.monotonic()
     facts = json.loads(cli("doctor.py", "--quick", "--json", env=alternate))
+    duration = time.monotonic() - start
+    quick_text = cli.stderr
+    print(f"02 quick elapsed: {duration:.2f}s")
+    check("02 all six quick sections under 40 seconds", duration < 40 and all(f"{i}. " in quick_text for i in range(1, 7)))
+    excerpt = [line for line in quick_text.splitlines() if line.strip() and not line.startswith("=")]
+    native_browser.screenshot(scratch, "$ python3 scripts/doctor.py --quick\n" + "\n".join(excerpt[:18]).replace(str(home), "~"))
+    full = json.loads(cli("doctor.py", "--json"))
+    check("03 full matrix, two bandwidth results and graded verdict", len(full["matrix"]) == 5
+          and len(full["bandwidth"]) == 2 and full["verdict"]
+          and all(v[0] in ("阻断", "致命", "严重", "注意", "提示", "正常") for v in full["verdict"]))
     check("read-only doctor CLI reuses the corrected port for runtime TUN and chain",
           digest(vd) == files and facts["env"]["api_ok"] and facts["env"]["tun_mtu"] == 1500 and facts["chain"]["node"] == "DIRECT")
     check("missing helper + drift reported at severity 严重", any(level == "严重" and "helper" in msg for level, msg in facts["verdict"]))
@@ -193,6 +283,11 @@ try:
     oversize = E.ping_host(gateway, count=1, size=32000, nofrag=True)
     check("native oversized DF probe", oversize["df"])
 
+    capture_ping("mac-success", "-c", "3", "-W", "2000", "127.0.0.1")
+    capture_ping("mac-loss", "-c", "2", "-t", "3", "-W", "700", "192.0.2.1")
+    capture_ping("mac-df", "-D", "-c", "1", "-W", "1000", "-s", "32000", gateway)
+    show = cli("fix.py", "show")
+    check("08 runtime, config and Merge MTU agree", "mtu=1500" in show and show.count("tun.mtu=1500") == 2)
     service = mac.active_service()
     identity, original_raw = mac._preferences(service)
     original_state = mac.proxy_state(service)
@@ -209,6 +304,8 @@ try:
         probe = subprocess.run(["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "12",
                                 *options, "https://chatgpt.com/"], capture_output=True, text=True)
         print(name, "chatgpt.com HTTP", probe.stdout.strip() or "000")
+    check_browser("system", [])
+    check_browser("explicit", ["--proxy-server=http://127.0.0.1:17897"])
     cli("fix.py", "sysproxy", "off")
     after = mac.proxy_state(service)
     check("off changed only enable flags", mac._matches(after, "off", 17897) and after["bypass"] == before["bypass"]
@@ -246,6 +343,20 @@ try:
     check("real UP utun matches core device", cfg["enable"] and diag["utun_up"] and diag["utun_iface"] == device)
     cli("fix.py", "mtu", "1400")
     check("MTU PATCH preserved enabled utun", E.tun_config()["enable"] and E.tun_config()["mtu"] == 1400)
+    cli("fix.py", "mtu", "auto")
+    cfg = E.tun_config()
+    persisted = [fix.block_get(f.read_text(encoding="utf-8"), "tun", "mtu") for f in (config, vd / "profiles/Merge.yaml")]
+    check("09 mtu auto matches both files and preserves live TUN", cfg["enable"] and persisted == [str(cfg["mtu"])] * 2)
+    print("09 auto MTU:", cfg["mtu"], "TUN enabled:", cfg["enable"])
+    addresses = run("dig", "@127.0.0.1", "-p", "15353", "+short", "chatgpt.com", "A").splitlines()
+    fake = next(ip for ip in addresses if ipaddress.ip_address(ip) in ipaddress.ip_network("198.18.0.0/16"))
+    run("sudo", "-n", "route", "-n", "add", "-host", fake, "-interface", device)
+    try:
+        check("13 browser destination routed through the real utun", re.search(r"^\s*interface:\s*" + device + r"$",
+              run("route", "-n", "get", fake), re.M))
+        check_browser("utun", ["--no-proxy-server", "--host-resolver-rules=MAP chatgpt.com " + fake])
+    finally:
+        run("sudo", "-n", "route", "-n", "delete", "-host", fake)
     check("fix show reports actual device and stack", device in cli("fix.py", "show"))
     cli("fix.py", "tun", "off")
     cli("fix.py", "sniffer", "on")
@@ -253,6 +364,10 @@ try:
     cli("fix.py", "reload")
     check("profile reload accepted by real core", E.ping_api()[0])
     check_verge_ui()
+    for lane in ("system", "explicit", "utun"):
+        observation = browser_results[lane]
+        check("10/13 Chrome opened ChatGPT via " + lane,
+              200 in observation["http"] and "chatgpt" in observation["title"].lower())
 finally:
     try:
         if original_proxy is not None:

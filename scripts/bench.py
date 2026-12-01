@@ -8,7 +8,7 @@
                   测完自动还原到原节点。
 
 用法：
-  python bench.py                  当前节点：3 次目标站点延迟
+  python bench.py                  当前节点：3 次目标站点延迟 + 10 MB 带宽
   python bench.py --all            全组零干扰延迟扫描并排名（不切换）
   python bench.py --all --bw --yes 全组实测带宽（切换！结束还原）
   python bench.py --times 5 --json 输出 JSON
@@ -54,7 +54,7 @@ def scan_delay(nodes: list[str], url: str, times: int, s: dict) -> list[dict]:
 
 
 def bench_switching(nodes: list[str], group: str, s: dict, times: int,
-                    bw_mb: int, restore: tuple[str, str | None]) -> list[dict]:
+                    bw_mb: int, restore: tuple[str, str | None], url=DEFAULT_URL) -> list[dict]:
     """实切实测：切换 → 预热 → 延迟 times 次 + 10MB 下载 → 记录。"""
     gname, orig = restore
     rows = []
@@ -64,10 +64,10 @@ def bench_switching(nodes: list[str], group: str, s: dict, times: int,
                 print(f"  [{i}] 切换未确认 {E.public_text(n, s['secret'])}")
                 continue
             time.sleep(1.5)
-            E.http_probe(DEFAULT_URL, "auto", 10, s=s)          # 预热：首请求是冷启动
+            E.http_probe(url, "auto", 10, s=s)          # 预热：首请求是冷启动
             lat = []
             for _ in range(times):
-                p = E.http_probe(DEFAULT_URL, "auto", 10, s=s)
+                p = E.http_probe(url, "auto", 10, s=s)
                 if p["code"] != "000":
                     lat.append(round(p["ttfb"] * 1000))
                 time.sleep(0.3)
@@ -142,15 +142,11 @@ def run(args, output):
             print(f"当前节点 {E.public_text(node, s['secret'])}")
             print(f"  延迟 {len(lat)}/{times} 次成功"
                   + (f"，中位 {statistics.median(lat):.0f}ms（{min(lat)}-{max(lat)}）" if lat else "（全失败）"))
-        if do_bw:
-            b = E.bandwidth(10, "auto", 45, s=s)
-            kbps = round(b["kbps"]) if b["code"] == "200" else 0
-            out["current"]["kbps"] = kbps
-            if not as_json:
-                print(f"  带宽 {kbps} KB/s（10MB，{b['total']:.1f}s）")
-        else:
-            if not as_json:
-                print("  （带宽需加 --bw，会占用约 10-20 秒）")
+        b = E.bandwidth(10, "auto", 45, s=s)
+        kbps = round(b["kbps"]) if b["code"] == "200" else 0
+        out["current"]["kbps"] = kbps
+        if not as_json:
+            print(f"  带宽 {kbps} KB/s（10MB，{b['total']:.1f}s）")
         if as_json:
             print(json.dumps(E.public_data(out, s["secret"]), ensure_ascii=False, indent=1), file=output)
         return 0
@@ -190,9 +186,20 @@ def run(args, output):
     # 实切实测
     primary, _ = E.chain(s=s)
     ok, current = E.api_ok("/proxies/" + quote(group, safe=""), s=s)
-    if not ok or group not in primary or current.get("type") != "Selector" or current.get("now") not in current.get("all", []):
-        print("当前链路上未确认可切换的 Selector 和原选择，已停止测速")
+    if not ok or current.get("type") != "Selector" or current.get("now") not in current.get("all", []):
+        print("无法确认目标 Selector 的原选择，已停止测速")
         return 2
+    parent = None
+    if group not in primary:
+        proxies = E.all_proxies(s)
+        for candidate in reversed(primary):
+            entry = proxies.get(candidate, {})
+            if entry.get("type") == "Selector" and group in entry.get("all", []) and entry.get("now") in entry["all"]:
+                parent = candidate, entry["now"]
+                break
+        if not parent:
+            print("主链上没有可直接选择目标组的 Selector，已停止测速")
+            return 2
     original = current["now"]
     top = args.top
     if not as_json:
@@ -203,7 +210,15 @@ def run(args, output):
         print("没有可用节点，放弃实切")
         return 1
     print()
-    bwrows = bench_switching(cands, group, s, times, 10, (group, original))
+    try:
+        if parent and not E.set_node(parent[0], group, s):
+            raise RuntimeError("主组未指向待测组")
+        bwrows = bench_switching(cands, group, s, times, 10, (group, original), url)
+    finally:
+        if parent and not E.set_node(*parent, s):
+            raise RuntimeError("主组原选择未能还原，请核对 now")
+    if not bwrows:
+        raise RuntimeError("未确认任何节点切换")
     bwrows.sort(key=lambda r: (-r["ok"], r["median"] if r["median"] is not None else float("inf"), -r["kbps"]))
     out["bw_rows"] = bwrows
     if not as_json:

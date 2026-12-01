@@ -29,4 +29,15 @@ APP=$(find "$VOLUME" -maxdepth 1 -name '*.app' -print -quit)
 ditto "$APP" "$SCRATCH/Clash Verge.app"
 export DOCTOR_HELPER_INSTALLER=$(find "$SCRATCH/Clash Verge.app/Contents" -type f -name 'clash-verge-service-install' -print -quit)
 test -x "$DOCTOR_HELPER_INSTALLER"
+(
+  export HOME="$SCRATCH/install-home"
+  mkdir -p "$HOME"
+  "$ROOT/install.sh"
+  python3 "$HOME/.workbuddy/skills/clash-proxy-doctor/scripts/doctor.py" --help
+  "$ROOT/install.sh" --bin
+  "$HOME/.local/bin/clash-doctor" --help
+  "$HOME/.local/bin/clash-bench" --help
+  "$HOME/.local/bin/clash-fix" --help
+  echo 'PASS 17 README fresh install, idempotent install and three commands'
+)
 python -B -u "$ROOT/tests/macos_acceptance.py"

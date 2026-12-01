@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import sys
@@ -64,18 +65,26 @@ def check_env(s: dict) -> dict:
         drift.append(f"verge.yaml 要求 TUN={want}，运行中是 {have}")
         print(f"  ！配置漂移   verge.yaml 要求 TUN={want}，运行中却是 {have}")
     print(f"  系统代理     {s['sysproxy']}")
-    diagnostics = E.PLATFORM.tun_diagnostics(tun.get("device"))
+    route = E.PLAT.default_route()
+    gateway = route.get("gateway")
+    gateway_ping = E.ping_host(gateway, count=1, timeout=3) if gateway else {}
+    link_mtu = E.PLAT.link_mtu()
+    print(f"  链路         网关={gateway or '?'}  接口={route.get('iface') or '?'}  "
+          f"网关丢包={gateway_ping.get('loss') if gateway_ping.get('loss') is not None else '?'}%  "
+          f"平均={gateway_ping.get('avg') if gateway_ping.get('avg') is not None else '?'} ms  "
+          f"接口 MTU={link_mtu or '?'}")
+    diagnostics = E.PLAT.tun_diagnostics_for(tun.get("device"))
     if diagnostics:
         print(f"  服务模式     helper 安装={diagnostics['helper_installed']}  "
               f"launchd 已加载={diagnostics['helper_running']}  UP 的 utun={diagnostics['utun_iface'] or '未发现'}")
     w = E.public_data(E.wifi_info(), s["secret"])
     if w.get("ssid"):
         print(f"  无线         {w['ssid']}  信号 {w.get('signal', '?')}  "
-              f"速率 {w.get('rx', '?')}  信道 {w.get('channel', '?')}")
+              f"速率 {w.get('rate', w.get('rx', '?'))}  信道 {w.get('channel', '?')}")
     return {"api_ok": ok, "version": str(ver), "tun": s["tun"],
             "tun_enable": tun.get("enable"), "tun_mtu": tun.get("mtu"),
             "tun_stack": tun.get("stack"), "tun_device": tun.get("device"), "drift": drift,
-            "tun_diagnostics": diagnostics,
+            "tun_diagnostics": diagnostics, "route": route, "gateway_ping": gateway_ping, "link_mtu": link_mtu,
             "sysproxy": s["sysproxy"], "wifi": w, "core_ok": ok}
 
 
@@ -121,12 +130,12 @@ def check_dns(s: dict) -> dict:
 LADDER_FULL = [1472, 1400, 1352, 1300, 1252, 1200, 1100, 1000]
 
 
-def _mtu_probe(size: int, tries: int = 2) -> dict:
+def _mtu_probe(size: int, tries: int = 2, quick=False) -> dict:
     """拍一次不分片 ping。丢包可能是随机丢包，不是 MTU 限制，所以重试；
     「需要分片(DF)」是明确信号，立即返回不重试。"""
     last = None
     for _ in range(tries):
-        r = E.ping_host("8.8.8.8", count=3, size=size, nofrag=True)
+        r = E.ping_host("8.8.8.8", count=2 if quick else 3, size=size, nofrag=True, timeout=4 if quick else 12)
         if r["df"]:
             return r
         if r["loss"] == 0:
@@ -135,9 +144,9 @@ def _mtu_probe(size: int, tries: int = 2) -> dict:
     return last or {"loss": 100, "df": False}
 
 
-def check_mtu(cur_tun_mtu: int | None) -> dict:
+def check_mtu(cur_tun_mtu: int | None, quick=False) -> dict:
     hr("4. 路径 MTU 与丢包")
-    dom = E.ping_host("223.5.5.5", count=10)
+    dom = E.ping_host("223.5.5.5", count=3 if quick else 10, timeout=5 if quick else 15)
     if dom.get("error"):
         print(f"  系统无法执行 ping（{dom['error']}），跳过 ICMP 和路径 MTU。")
         return {"domestic": dom, "intl": {}, "ladder": {}, "best": None, "ideal": None,
@@ -147,7 +156,7 @@ def check_mtu(cur_tun_mtu: int | None) -> dict:
         print(f"  国内 223.5.5.5     丢包 {dom['loss']}%  平均 {dom['avg']} ms")
     else:
         print("  国内 223.5.5.5     未取得可用的 ICMP 回包证据")
-    intl = E.ping_host("8.8.8.8", count=10, size=1000)
+    intl = E.ping_host("8.8.8.8", count=3 if quick else 10, size=1000, timeout=5 if quick else 15)
     if intl["avg"] is not None and intl["loss"] is not None and intl["loss"] < 100:
         print(f"  国际 8.8.8.8(1KB)  丢包 {intl['loss']}%  平均 {intl['avg']} ms")
     else:
@@ -158,11 +167,18 @@ def check_mtu(cur_tun_mtu: int | None) -> dict:
     ladder = [cur - 28] if cur <= 1328 else LADDER_FULL
     results: dict[int, dict] = {}
     best = None
+    reported = None
     noisy = False
     print("  不分片阶梯（优先验证当前 MTU，再由大到小降级）：")
+    if quick:
+        ladder = ladder[:2]
     for size in ladder:
-        r = _mtu_probe(size)
+        r = _mtu_probe(size, tries=1, quick=True) if quick else _mtu_probe(size)
         results[size] = r
+        if r.get("df") and r.get("reported_mtu"):
+            reported = r["reported_mtu"]
+            print(f"    payload {size:5d} → 系统报告路径 MTU {reported}，结束阶梯探测")
+            break
         if r["loss"] == 0 and not r["df"]:
             tag, best = "通过 ←", size
         elif r["df"]:
@@ -177,10 +193,10 @@ def check_mtu(cur_tun_mtu: int | None) -> dict:
         if best:
             break
 
-    ideal = (best + 28) // 8 * 8 if best else None
+    ideal = reported or ((best + 28) // 8 * 8 if best else None)
     if ideal:
         target = max(1280, ideal)
-        print(f"  路径可用 MTU  {ideal}（payload {best} + 28）")
+        print(f"  路径可用 MTU  {ideal}" + ("（系统报告）" if reported else f"（payload {best} + 28 后向下取整）"))
         if cur > target + 50:
             print(f"  当前 TUN MTU  {cur}  → 偏大，建议降到 {target}")
         elif cur > target + 8:
@@ -194,7 +210,7 @@ def check_mtu(cur_tun_mtu: int | None) -> dict:
     if noisy:
         print("  提示：本段有丢包干扰，MTU 数值仅供参考；以第 5 段 HTTP 成功率为准")
     return {"domestic": dom, "intl": intl, "ladder": results, "best": best,
-            "ideal": ideal, "probe_usable": bool(best), "noisy": noisy,
+            "ideal": ideal, "reported_mtu": reported, "probe_usable": bool(reported or (best and not noisy)), "noisy": noisy,
             "icmp_blocked": not dom_ok}
 
 
@@ -286,7 +302,8 @@ def verdict(f: dict) -> list[tuple[str, str]]:
         cur = 9000 if cur in (None, 0) else cur
         target = max(1280, mtu["ideal"])
         if cur > target + 50:
-            v.append(("严重", f"路径 MTU 只有 {mtu['ideal']}（payload {mtu['best']} 才通），"
+            evidence = "系统报告" if mtu.get("reported_mtu") else f"payload {mtu['best']} 通过"
+            v.append(("严重", f"路径 MTU 只有 {mtu['ideal']}（{evidence}），"
                              f"而 TUN 设的是 {cur} —— 小请求正常、大文件卡死，"
                              f"执行 `fix.py mtu {target}`"))
         elif mtu["ideal"] < 1280:
@@ -329,8 +346,11 @@ def verdict(f: dict) -> list[tuple[str, str]]:
 
 
 def main() -> int:
-    quick = "--quick" in sys.argv
-    as_json = "--json" in sys.argv
+    parser = argparse.ArgumentParser(description="只读检查环境、主链、DNS、路径 MTU、连通性和带宽")
+    parser.add_argument("--quick", action="store_true", help="缩短 ICMP 采样，跳过连通性矩阵和带宽")
+    parser.add_argument("--json", action="store_true", help="将 JSON 写入 stdout，将检查详情写入 stderr")
+    args = parser.parse_args()
+    quick, as_json = args.quick, args.json
     s = E.settings()
 
     real_out = sys.stdout
@@ -340,12 +360,20 @@ def main() -> int:
         print("Clash 链路体检  —— 全程只读，不切换节点、不改配置")
         facts = {"time": time.strftime("%Y-%m-%d %H:%M:%S")}
         facts["env"] = check_env(s)
-        facts["chain"] = check_chain(s)
-        facts["dns"] = check_dns(s)
-        facts["mtu"] = check_mtu(facts["env"].get("tun_mtu"))
-        if not quick:
-            facts["matrix"] = check_matrix(s)
-            facts["bandwidth"] = check_bandwidth(s)
+        if facts["env"]["api_ok"]:
+            facts["chain"] = check_chain(s)
+            facts["dns"] = check_dns(s)
+            facts["mtu"] = check_mtu(facts["env"].get("tun_mtu"), quick=quick)
+            if not quick:
+                facts["matrix"] = check_matrix(s)
+                facts["bandwidth"] = check_bandwidth(s)
+            else:
+                hr("5. 连通性矩阵（--quick 跳过）")
+                hr("6. 带宽（--quick 跳过）")
+        else:
+            facts.update(chain={}, dns={}, mtu={})
+            for section in ("2. 主链与活跃连接", "3. DNS", "4. 路径 MTU", "5. 连通性矩阵", "6. 带宽"):
+                hr(section + "（控制器不可达，跳过）")
         facts["verdict"] = verdict(facts)
     finally:
         sys.stdout = real_out

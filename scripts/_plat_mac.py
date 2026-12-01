@@ -12,7 +12,7 @@ import tempfile
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from _platforms import command
+from _plat_base import CommonPlatform, command, result
 
 DEFAULT_STACK = "gvisor"
 SERVICE_LABEL = "io.github.clash-verge-rev.clash-verge-service"
@@ -38,17 +38,43 @@ def ping_command(host, count, size, nofrag):
     return [*cmd, host]
 
 
+def default_route():
+    route = command("route", "-n", "get", "default", optional=True)
+    def field(key):
+        match = re.search(rf"^\s*{key}:\s*(\S+)", route, re.M)
+        return match[1] if match else None
+    return {"gateway": field("gateway"), "iface": field("interface")}
+
+
 def wifi_info():
-    hardware = command("networksetup", "-listallhardwareports", optional=True)
-    for block in re.split(r"\n\s*\n", hardware):
-        if re.search(r"^Hardware Port: (?:Wi-Fi|AirPort)$", block, re.M | re.I):
-            dev = re.search(r"^Device: (\S+)$", block, re.M)
-            if dev:
-                result = command("networksetup", "-getairportnetwork", dev[1], optional=True)
-                name = re.match(r"Current (?:Wi-Fi|AirPort) Network:\s*(.+)$", result, re.I)
-                if name and name[1].strip() not in ("<redacted>", "(null)"):
-                    return {"ssid": name[1].strip()}
-    return {}
+    iface = default_route()["iface"]
+    if not iface:
+        return {}
+    summary = command("ipconfig", "getsummary", iface, optional=True)
+    match = re.search(r"^\s*SSID\s*:\s*(.*?)\s*$", summary, re.M)
+    ssid = match[1] if match else None
+    if not ssid or ssid in ("<redacted>", "(null)"):
+        line = command("networksetup", "-getairportnetwork", iface, optional=True)
+        match = re.match(r"Current (?:Wi-Fi|AirPort) Network:\s*(.+)$", line, re.I)
+        ssid = match[1].strip() if match else None
+    if not ssid or ssid in ("<redacted>", "(null)"):
+        return {}
+    info = {"ssid": ssid}
+    raw = command("system_profiler", "SPAirPortDataType", "-json", optional=True)
+    try:
+        radios = json.loads(raw).get("SPAirPortDataType", [])
+    except ValueError:
+        return info
+    for radio in radios:
+        for dev in radio.get("spairport_airport_interfaces", []):
+            if dev.get("_name") != iface:
+                continue
+            network = dev.get("spairport_current_network_information") or {}
+            for key, label in (("signal", "spairport_signal_noise"), ("channel", "spairport_network_channel"),
+                               ("rate", "spairport_network_rate")):
+                if label in network:
+                    info[key] = str(network[label])
+    return info
 
 
 def verge_running():
@@ -244,32 +270,33 @@ def _save(path, data):
         tmp.unlink(missing_ok=True)
 
 
-def _matches(state, action, port):
+def _matches(state, action, port, host="127.0.0.1"):
     if action == "off":
         return all(not state[k]["enabled"] for k in LANES)
-    return all(state[k]["enabled"] and state[k]["server"] == "127.0.0.1" and
+    return all(state[k]["enabled"] and state[k]["server"] == host and
                state[k]["port"] == port for k in LANES) and set(BYPASS) <= set(state["bypass"])
 
 
-def _set_service(service, action, port, before, identity, raw):
-    if _matches(before, action, port):
+def _set_service(service, action, port, before, identity, raw, host="127.0.0.1"):
+    """Apply to an identity pinned before changing the Verge preference."""
+    if _matches(before, action, port, host):
         return
     domains = list(dict.fromkeys([*before["bypass"], *BYPASS]))
     if action == "on" and any(before[k]["authenticated"] for k in LANES):
         # Only change addresses, ports, flags and bypasses. Do not replace a Keychain entry.
         target = dict(raw, ExceptionsList=domains)
         for pre in PREFIX.values():
-            target.update({pre + "Enable": 1, pre + "Proxy": "127.0.0.1", pre + "Port": port})
+            target.update({pre + "Enable": 1, pre + "Proxy": host, pre + "Port": port})
         _preferences(service, service_id=identity, replace=target)
     else:
         for lane in LANES:
             if action == "on":
-                command("networksetup", "-set" + lane, service, "127.0.0.1", str(port))
+                command("networksetup", "-set" + lane, service, host, str(port))
             elif before[lane]["enabled"]:
                 command("networksetup", "-set" + lane + "state", service, "off")
         if action == "on" and domains != before["bypass"]:
             command("networksetup", "-setproxybypassdomains", service, *domains)
-    if not _matches(proxy_state(service), action, port):
+    if not _matches(proxy_state(service), action, port, host):
         raise RuntimeError("系统代理复检与请求状态不符")
 
 
@@ -283,7 +310,7 @@ def _restore_service(snapshot):
         raise RuntimeError("系统代理与快照不一致，快照已保留")
 
 
-def system_proxy(action, port, settings, write_verge):
+def _configure(platform, action, port, settings, write_verge):
     path = Path.home() / ".cache/clash-proxy-doctor/sysproxy-snapshot.json"
     directory = str(settings["verge_dir"]) if settings["verge_dir"] else None
     managed = settings["sysproxy"] == "true" and verge_running()
@@ -310,16 +337,14 @@ def system_proxy(action, port, settings, write_verge):
                         or proxy_state(saved["service"]) != saved["state"]):
                     raise RuntimeError("Verge 代理状态已变化，快照已保留")
             else:
-                _restore_service(saved)
+                platform.sysproxy_restore(saved)
             path.unlink()
             print("  系统代理、绕过列表和 Verge 开关已还原并复检")
             return
 
-        service = active_service()
-        identity, raw = _preferences(service)
-        before = proxy_state(service)
-        prior = {"service": service, "id": identity, "raw": raw, "state": before,
-                 "directory": directory, "verge": settings["sysproxy"]}
+        prior = platform.sysproxy_snapshot()
+        service, identity = prior["service"], prior["id"]
+        prior.update(directory=directory, verge=settings["sysproxy"])
         if saved and (saved["id"] != identity or saved["directory"] != directory):
             raise RuntimeError("已有另一网络服务或客户端的快照，请先还原")
         if not saved:
@@ -331,9 +356,64 @@ def system_proxy(action, port, settings, write_verge):
                 raise RuntimeError("Verge 尚未应用新状态，请在应用中核对；可用 restore 还原")
             return
         try:
-            _set_service(service, action, port, before, identity, raw)
+            platform._apply_pinned(prior, "127.0.0.1", port, action == "on")
         except (ValueError, OSError, RuntimeError):
             write_verge(settings, prior["verge"])
-            _restore_service(prior)
+            platform.sysproxy_restore(prior)
             raise
         print(f"  {service}：HTTP、HTTPS、SOCKS 和绕过列表已复检；restore 可还原快照")
+
+
+class MacPlatform(CommonPlatform):
+    name = "macos"
+    DEFAULT_STACK = DEFAULT_STACK
+    candidate_dirs = staticmethod(candidate_dirs)
+    ping_command = staticmethod(ping_command)
+    wifi_info = staticmethod(wifi_info)
+    default_route = staticmethod(default_route)
+    tun_diagnostics = staticmethod(lambda: tun_diagnostics())
+    tun_diagnostics_for = staticmethod(tun_diagnostics)
+
+    def app_running(self):
+        return verge_running() or bool(command("pgrep", "-ix", "mihomo|verge-mihomo", optional=True))
+
+    def link_mtu(self):
+        iface = self.default_route()["iface"]
+        if not iface:
+            return None
+        line = command("ifconfig", iface, optional=True)
+        match = re.search(r"\bmtu (\d+)", line)
+        return int(match[1]) if match else None
+
+    def listening_ports(self):
+        text = command("lsof", "-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-Fn", optional=True)
+        return sorted({int(n) for n in re.findall(r"^n.*:(\d+)$", text, re.M)})
+
+    def sysproxy_get(self):
+        service = active_service()
+        lane = proxy_state(service)["webproxy"]
+        return {"enabled": lane["enabled"], "server": lane["server"], "port": lane["port"], "service": service}
+
+    def sysproxy_snapshot(self):
+        service = active_service()
+        identity, raw = _preferences(service)
+        return {"service": service, "id": identity, "raw": raw, "state": proxy_state(service)}
+
+    def _apply_pinned(self, snap, host, port, on):
+        if active_service() != snap["service"] or _preferences(snap["service"], service_id=snap["id"])[0] != snap["id"]:
+            raise RuntimeError("默认服务已改变，请重新核对")
+        _set_service(snap["service"], "on" if on else "off", port, snap["state"], snap["id"], snap["raw"], host)
+        return result("已复检系统代理", snap["service"])
+
+    def sysproxy_set(self, host, port, on):
+        return self._apply_pinned(self.sysproxy_snapshot(), host, port, on)
+
+    def sysproxy_restore(self, snap):
+        _restore_service(snap)
+        return result("已复检快照", snap["service"])
+
+    def configure_proxy(self, action, port, settings, write_verge):
+        _configure(self, action, port, settings, write_verge)
+
+
+Backend = MacPlatform

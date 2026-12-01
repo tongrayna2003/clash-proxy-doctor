@@ -209,9 +209,11 @@ def cmd_show(s: dict) -> None:
     tun = E.tun_config(s)
     ok, cfg = E.api_ok("/configs", s=s)
     print("运行中（内核实际生效）")
+    if not ok:
+        print("  控制器不可达，请启动内核并核对 CLASH_API 与 CLASH_SECRET。")
     print(f"  TUN        enable={tun.get('enable')}  stack={tun.get('stack')}  "
           f"mtu={tun.get('mtu') or '默认(9000)'}")
-    diag = E.PLATFORM.tun_diagnostics(tun.get("device"))
+    diag = E.PLAT.tun_diagnostics_for(tun.get("device"))
     if diag:
         print(f"  TUN 设备   内核={tun.get('device') or '未指定'}  UP 的 utun={diag['utun_iface'] or '未发现'}")
         print(f"  helper     已安装={diag['helper_installed']}  launchd 已加载={diag['helper_running']}")
@@ -243,18 +245,31 @@ def cmd_mtu(s: dict, arg: str) -> None:
     if arg == "auto":
         print("实测路径 MTU（不分片阶梯，取第一个能过的包）…")
         best = None
-        for size in (1472, 1400, 1352, 1300, 1252, 1200, 1100, 1000):
+        reported = None
+        current = E.tun_config(s).get("mtu") or 9000
+        sizes = (current - 28, 1252, 1200, 1100, 1000) if 576 <= current <= 1328 else (1472, 1400, 1352, 1300, 1252, 1200, 1100, 1000)
+        for size in dict.fromkeys(sizes):
             r = E.ping_host("8.8.8.8", count=3, size=size, nofrag=True)
+            if r.get("df") and r.get("reported_mtu"):
+                reported = r["reported_mtu"]
+                break
+            if not r["df"] and r["loss"] not in (0, 100, None):
+                r = E.ping_host("8.8.8.8", count=3, size=size, nofrag=True)
+                if r.get("df") and r.get("reported_mtu"):
+                    reported = r["reported_mtu"]
+                    break
+                if not r["df"] and r["loss"] not in (0, 100):
+                    raise ValueError("随机丢包干扰测量，已停止自动修改")
             print(f"  payload {size:5d} → "
                   + ("通过" if r["loss"] == 0 and not r["df"]
                      else ("需要分片" if r["df"] else f"丢包 {r['loss']}%")))
             if r["loss"] == 0 and not r["df"]:
                 best = size
                 break
-        if not best:
+        if not (best or reported):
             raise ValueError("未测得可用 MTU，已停止自动修改")
-        n = max(1280, (best + 28) // 8 * 8)
-        print(f"  → 采用 MTU {n}" + ("（已钳到 IPv6 下限 1280）" if best + 28 < 1280 else ""))
+        n = max(1280, reported or (best + 28) // 8 * 8)
+        print(f"  → 采用 MTU {n}" + ("（系统报告）" if reported else ""))
     else:
         try:
             n = int(arg)
@@ -340,7 +355,7 @@ def cmd_fakeip(s: dict, arg: str) -> None:
 
 
 def cmd_sysproxy(s, action):
-    E.PLATFORM.system_proxy(action, s["mixed_port"] or 7897, s,
+    E.PLAT.configure_proxy(action, s["mixed_port"] or 7897, s,
                             lambda ctx, value: verge_flag(ctx, "enable_system_proxy", value))
 
 

@@ -12,7 +12,7 @@ permissions:
 jobs:
   macos:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Inspect native tools and the default service
@@ -31,10 +31,21 @@ jobs:
           python-version: '3.12'
       - name: Run offline regressions
         if: inputs.suite == 'full'
-        run: python -B -m unittest discover -s tests -v
+        run: |
+          python -m pip install pytest==8.4.2
+          python -m compileall -q scripts
+          python -B -m pytest tests/ -q
       - name: Verify macOS settings and the real core
         if: inputs.suite == 'full'
         run: bash tests/macos_acceptance.sh
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.suite == 'full'
+        with:
+          name: macos-evidence
+          path: |
+            ${{ runner.temp }}/doctor-macos.png
+            ${{ runner.temp }}/ping-fixtures
+          if-no-files-found: warn
   regression:
     if: inputs.suite == 'full'
     strategy:
@@ -48,4 +59,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.9'
-      - run: python -B -m unittest discover -s tests -v
+      - run: |
+          python -m pip install pytest==8.4.2
+          python -m compileall -q scripts
+          python -B -m pytest tests/ -q

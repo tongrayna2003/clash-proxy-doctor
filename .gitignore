@@ -10,3 +10,5 @@ profiles.yaml
 profiles/
 .env
 .env.*
+.cache/
+.pytest_cache/

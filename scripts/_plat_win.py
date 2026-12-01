@@ -5,7 +5,9 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from _platforms import backup_system
+from _plat_base import CommonPlatform, command, result
+import json
+from urllib.parse import urlsplit
 
 DEFAULT_STACK = "mixed"
 
@@ -45,42 +47,92 @@ def tun_diagnostics(device=None):
     return {}
 
 
-def system_proxy(action, port, settings, write_verge):
-    import winreg
-    if action == "restore":
-        raise ValueError("sysproxy restore 适用于 macOS")
-    enabled = action == "on"
-    path = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
-        wanted = {"ProxyEnable": (int(enabled), winreg.REG_DWORD)}
-        if enabled:
-            wanted.update(ProxyServer=(f"127.0.0.1:{port}", winreg.REG_SZ), ProxyOverride=("<local>", winreg.REG_SZ))
-        before = {}
-        for name in wanted:
-            try:
-                before[name] = winreg.QueryValueEx(key, name)
-            except FileNotFoundError:
-                before[name] = None
-        backup_system("wininet", before)
-        write_verge(settings, action)
-        applied = []
+REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+
+
+class WinPlatform(CommonPlatform):
+    name = "windows"
+    DEFAULT_STACK = DEFAULT_STACK
+    candidate_dirs = staticmethod(candidate_dirs)
+    ping_command = staticmethod(ping_command)
+    tun_diagnostics = staticmethod(tun_diagnostics)
+
+    def wifi_info(self):
+        info = wifi_info()
+        if "rx" in info:
+            info["rate"] = info["rx"]
+        return info
+
+    def _route(self):
+        script = ("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "
+                  "$r=Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' | "
+                  "Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1; "
+                  "if($r){$n=Get-NetIPInterface -AddressFamily IPv4 -InterfaceIndex $r.InterfaceIndex; "
+                  "@{gateway=$r.NextHop;iface=$r.InterfaceAlias;mtu=$n.NlMtu}|ConvertTo-Json -Compress}")
         try:
+            return json.loads(command("powershell", "-NoProfile", "-Command", script, optional=True))
+        except ValueError:
+            return {}
+
+    def default_route(self):
+        route = self._route()
+        return {f: route.get(f) for f in ("gateway", "iface")}
+
+    def link_mtu(self):
+        return self._route().get("mtu")
+
+    def app_running(self):
+        text = command("tasklist", "/FO", "CSV", "/NH", optional=True)
+        return bool(re.search(r'^"(?:clash-verge|verge-mihomo|mihomo)\.exe"', text, re.I | re.M))
+
+    def listening_ports(self):
+        text = command("netstat", "-ano", "-p", "tcp", optional=True)
+        return sorted({int(v) for v in re.findall(r"^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING", text, re.I | re.M)})
+
+    def sysproxy_snapshot(self):
+        import winreg
+        values = {}
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG_PATH) as key:
+            for name in ("ProxyEnable", "ProxyServer", "ProxyOverride"):
+                try:
+                    values[name] = list(winreg.QueryValueEx(key, name))
+                except FileNotFoundError:
+                    values[name] = None
+        return values
+
+    def sysproxy_get(self):
+        values = self.sysproxy_snapshot()
+        raw = (values["ProxyServer"] or [""])[0]
+        first = raw.split(";")[0].split("=")[-1]
+        addr = urlsplit("//" + first)
+        return {"enabled": bool((values["ProxyEnable"] or [0])[0]), "server": addr.hostname or "",
+                "port": addr.port or 0, "service": None}
+
+    def sysproxy_restore(self, snap):
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
             for name in ("ProxyServer", "ProxyOverride", "ProxyEnable"):
-                if name in wanted and wanted[name] != before[name]:
-                    value, kind = wanted[name]
-                    winreg.SetValueEx(key, name, 0, kind, value)
-                    applied.append(name)
-            if any(winreg.QueryValueEx(key, name) != value for name, value in wanted.items()):
-                raise RuntimeError("WinINET 复检与请求状态不符")
-        except (OSError, RuntimeError):
-            for name in reversed(applied):
-                if before[name] is None:
-                    winreg.DeleteValue(key, name)
+                value = snap[name]
+                if value is not None:
+                    winreg.SetValueEx(key, name, 0, value[1], value[0])
                 else:
-                    value, kind = before[name]
-                    winreg.SetValueEx(key, name, 0, kind, value)
-            raise
-        finally:
-            for option in (39, 37):
-                ctypes.windll.wininet.InternetSetOptionW(0, option, 0, 0)
-    print(f"  WinINET 复检通过：系统代理 {action}")
+                    try:
+                        winreg.DeleteValue(key, name)
+                    except FileNotFoundError:
+                        pass
+        for option in (39, 37):
+            ctypes.windll.wininet.InternetSetOptionW(0, option, 0, 0)
+        if self.sysproxy_snapshot() != snap:
+            raise RuntimeError("WinINET 复检失败")
+        return result("WinINET 代理已复检")
+
+    def sysproxy_set(self, host, port, on):
+        import winreg
+        snap = self.sysproxy_snapshot()
+        snap["ProxyEnable"] = [int(on), winreg.REG_DWORD]
+        if on:
+            snap.update(ProxyServer=[f"{host}:{port}", winreg.REG_SZ], ProxyOverride=["<local>", winreg.REG_SZ])
+        return self.sysproxy_restore(snap)
+
+
+Backend = WinPlatform

@@ -203,10 +203,14 @@ class PlatformTests(unittest.TestCase):
             mac.service_for_device(order, "utun5")
 
     def test_mac_wifi_on_another_device_and_redacted_ssid(self):
-        hardware = "Hardware Port: Ethernet\nDevice: en0\n\nHardware Port: Wi-Fi\nDevice: en4\n"
-        for value, wanted in (("Example network", {"ssid": "Example network"}), ("<redacted>", {})):
-            with mock.patch.object(mac, "command", side_effect=[hardware, "Current Wi-Fi Network: " + value]) as cmd:
-                self.assertEqual(mac.wifi_info(), wanted)
+        with mock.patch.object(mac, "default_route", return_value={"gateway": None, "iface": "en4"}):
+            radios = {"SPAirPortDataType": [{"spairport_airport_interfaces": [{"_name": "en4",
+                "spairport_current_network_information": {"spairport_network_rate": 700}}]}]}
+            with mock.patch.object(mac, "command", side_effect=["  SSID : Example network", json.dumps(radios)]) as cmd:
+                self.assertEqual(mac.wifi_info(), {"ssid": "Example network", "rate": "700"})
+                self.assertEqual(cmd.call_args_list[0].args, ("ipconfig", "getsummary", "en4"))
+            with mock.patch.object(mac, "command", side_effect=["", "Current Wi-Fi Network: <redacted>"]) as cmd:
+                self.assertEqual(mac.wifi_info(), {})
                 self.assertEqual(cmd.call_args.args, ("networksetup", "-getairportnetwork", "en4"))
 
     def test_profile_uid_does_not_take_the_next_entry_file(self):
@@ -235,7 +239,7 @@ class PlatformTests(unittest.TestCase):
         before["bypass"] = list(mac.BYPASS)
         writer = mock.Mock()
         with mock.patch.object(mac, "verge_running", return_value=True), mock.patch.object(mac, "active_service", return_value="Wi-Fi"), mock.patch.object(mac, "proxy_state", return_value=before), mock.patch.object(mac, "_set_service") as setter:
-            mac.system_proxy("on", 7897, {"verge_dir": None, "sysproxy": "true"}, writer)
+            mac.MacPlatform().configure_proxy("on", 7897, {"verge_dir": None, "sysproxy": "true"}, writer)
             writer.assert_not_called()
             setter.assert_not_called()
 
