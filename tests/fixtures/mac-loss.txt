@@ -1,0 +1,1 @@
+3 packets transmitted, 0 packets received, 100.0% packet loss

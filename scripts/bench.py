@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import argparse
+from collections import deque
 from contextlib import redirect_stdout
 from urllib.parse import quote
 import statistics
@@ -85,6 +86,28 @@ def bench_switching(nodes: list[str], group: str, s: dict, times: int,
                 raise RuntimeError("无法确认原选择已还原，请检查组的 now")
             print(f"\n  已还原并复检：{E.public_text(gname, s['secret'])} → {E.public_text(orig, s['secret'])}")
     return rows
+
+
+def selector_route(root, target, proxies):
+    """Find a group path, preserving original selections for every required change."""
+    pending = deque([(root, [])])
+    visited = set()
+    while pending:
+        name, changes = pending.popleft()
+        if name == target:
+            return changes
+        if name in visited:
+            continue
+        visited.add(name)
+        entry = proxies.get(name, {})
+        now, choices = entry.get("now"), entry.get("all", [])
+        if now not in choices:
+            continue
+        for child in [now] + [c for c in choices if c != now and entry.get("type") == "Selector"]:
+            if child == target or proxies.get(child, {}).get("all"):
+                next_changes = changes if child == now else changes + [(name, child, now)]
+                pending.append((child, next_changes))
+    return None
 
 
 def main() -> int:
@@ -189,17 +212,12 @@ def run(args, output):
     if not ok or current.get("type") != "Selector" or current.get("now") not in current.get("all", []):
         print("无法确认目标 Selector 的原选择，已停止测速")
         return 2
-    parent = None
+    changes = []
     if group not in primary:
-        proxies = E.all_proxies(s)
-        for candidate in reversed(primary):
-            entry = proxies.get(candidate, {})
-            if entry.get("type") == "Selector" and group in entry.get("all", []) and entry.get("now") in entry["all"]:
-                parent = candidate, entry["now"]
-                break
-        if not parent:
-            print("主链上没有可直接选择目标组的 Selector，已停止测速")
-            return 2
+        changes = selector_route(primary[0], group, E.all_proxies(s)) if primary else None
+    if changes is None:
+        print("主链上没有能到达目标组的可切换路径，已停止测速")
+        return 2
     original = current["now"]
     top = args.top
     if not as_json:
@@ -210,13 +228,19 @@ def run(args, output):
         print("没有可用节点，放弃实切")
         return 1
     print()
+    touched = []
     try:
-        if parent and not E.set_node(parent[0], group, s):
-            raise RuntimeError("主组未指向待测组")
+        for parent, target, saved in changes:
+            touched.append((parent, saved))
+            if not E.set_node(parent, target, s):
+                raise RuntimeError("主组未指向待测组")
+        if group not in E.chain(s=s)[0]:
+            raise RuntimeError("主链未经过待测组，已停止实切")
         bwrows = bench_switching(cands, group, s, times, 10, (group, original), url)
     finally:
-        if parent and not E.set_node(*parent, s):
-            raise RuntimeError("主组原选择未能还原，请核对 now")
+        failed = [name for name, saved in reversed(touched) if not E.set_node(name, saved, s)]
+        if failed:
+            raise RuntimeError("原选择未能还原，请核对：" + "、".join(E.public_text(n, s["secret"]) for n in failed))
     if not bwrows:
         raise RuntimeError("未确认任何节点切换")
     bwrows.sort(key=lambda r: (-r["ok"], r["median"] if r["median"] is not None else float("inf"), -r["kbps"]))

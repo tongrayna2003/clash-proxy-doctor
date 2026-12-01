@@ -58,18 +58,29 @@ def _block_range(lines: list[str], key: str) -> tuple[int, int]:
     return start + 1, end
 
 
+def _child_indent(lines, start, end):
+    widths = [len(line) - len(line.lstrip(" ")) for line in lines[start:end]
+              if line.startswith(" ") and line.strip() and not line.lstrip().startswith("#")]
+    return " " * min(widths) if widths else TAB
+
+
 def yaml_set(text: str, key: str, sub: str, value) -> str:
     """在顶层块 key 里把 sub 设为 value；块不存在就新建。"""
     lines = text.splitlines()
     s, e = _block_range(lines, key)
     if s < 0:
         return text.rstrip("\n") + f"\n{key}:\n{TAB}{sub}: {value}\n"
+    indent = _child_indent(lines, s, e)
     for i in range(s, e):
-        m = re.match(rf"^(\s+){re.escape(sub)}:\s*(.*)$", lines[i])
+        m = re.match(rf"^({indent}){re.escape(sub)}:\s*(.*)$", lines[i])
         if m:
-            lines[i] = f"{m.group(1)}{sub}: {value}"
+            if E.yaml_top(lines[i].strip(), sub) == str(value):
+                return text
+            comment = re.search(r"(\s+#.*)$", m[2])
+            suffix = comment[1] if comment and not m[2].startswith(('"', "'")) else ""
+            lines[i] = f"{indent}{sub}: {value}{suffix}"
             return "\n".join(lines) + "\n"
-    lines.insert(s, f"{TAB}{sub}: {value}")
+    lines.insert(s, f"{indent}{sub}: {value}")
     return "\n".join(lines) + "\n"
 
 
@@ -87,8 +98,9 @@ def yaml_remove_key(text: str, key: str, sub: str) -> str:
     s, e = _block_range(lines, key)
     if s < 0:
         return text
+    indent = _child_indent(lines, s, e)
     out = [l for i, l in enumerate(lines)
-           if not (s <= i < e and re.match(rf"^\s+{re.escape(sub)}:", l))]
+           if not (s <= i < e and re.match(rf"^{indent}{re.escape(sub)}:", l))]
     return "\n".join(out) + "\n"
 
 
@@ -98,10 +110,10 @@ def block_get(text: str, key: str, sub: str) -> str | None:
     s, e = _block_range(lines, key)
     if s < 0:
         return None
-    for i in range(s, e):
-        m = re.match(rf"^\s+{re.escape(sub)}:\s*(.*)$", lines[i])
-        if m:
-            return m.group(1).split("#", 1)[0].strip().strip("\"'") or None
+    indent = _child_indent(lines, s, e)
+    for line in lines[s:e]:
+        if re.match(rf"^{indent}{re.escape(sub)}:", line):
+            return E.yaml_top(line.strip(), sub)
     return None
 
 

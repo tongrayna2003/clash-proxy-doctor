@@ -1,6 +1,6 @@
 # macOS 验收矩阵
 
-2026 年 12 月 1 日，原生验收在 Apple Silicon、macOS 15.8.2（24H232）上通过。测试使用 mihomo v1.19.34 和 Clash Verge Rev 2.5.10。30 项集成断言通过，macOS、Windows 和 Ubuntu 各通过 21 项离线回归。[三平台运行记录](https://github.com/wulie0508-gif/clash-proxy-doctor/actions/runs/46680832035)
+2026 年 12 月 1 日，原生验收在 Apple Silicon、macOS 15.8.2（24H232）上通过。测试使用 mihomo v1.19.34 和 Clash Verge Rev 2.5.10。30 项集成断言通过，macOS、Windows 和 Ubuntu 各通过 21 项离线回归。[三平台运行记录](https://github.com/wulie0508-gif/clash-proxy-doctor/actions/runs/46679770072)
 
 ### 实际观测
 
@@ -22,7 +22,7 @@
 | 系统代理 | 取服务列表的第二行，可能选中停用或非活动服务。只改了两种代理。 | 完整匹配默认路由接口与启用的服务名。先保存原始字段和 Verge 开关，分别改 HTTP、HTTPS、SOCKS 与绕过列表，读回复检。restore 使用服务 ID，能够恢复原来留空的字段。 | 运行 `fix.py sysproxy on`、重复 on、off、restore。对同一服务执行三个 networksetup getter 和 `-getproxybypassdomains`，比对快照与系统原始偏好。 |
 | TUN 与 helper | 仅对比文件和运行值，无法定位已缺失或未加载的服务。 | 检查 helper 路径、实际 launchd label、UP 的 utun 和内核设备。通过 `stack default` 选择 gvisor，读取完整 tun 后 PATCH，再读回。 | 先在缺少 helper 时运行 doctor；安装官方 helper 后用 `launchctl print`、`launchctl kickstart` 和 `ifconfig` 验证。用隔离的特权内核创建无默认路由的 utun，再运行 `fix.py show`。 |
 | ping 与 MTU | 小数丢包率误读成 0，macOS 等待时间错用 Linux 的单位，Linux 上的 -D 也不表示禁止分片。 | macOS 使用 `-D -W 2000`，Linux 使用 `-M do -W 2`。解析完整百分数、RTT、分片和报告 MTU。缺少观测时丢包率为 null。 | 实发本地不分片 ping 和超过出口 MTU 的报文，另用原始格式样本验证 100.0%、40.0% 与 `mtu=1492`。 |
-| 无线信息 | 固定调用 en0，可能把未连接提示当作 SSID。 | 从硬件端口发现 Wi-Fi 接口；有线、权限限制或系统隐藏 SSID 时返回空值。 | 在托管 Mac 核对实际硬件端口，在离线样本中验证带空格的服务名与已停用服务。 |
+| 无线信息 | 固定调用 en0，可能把未连接提示当作 SSID。 | 从默认路由发现活动接口并读取 ipconfig、networksetup 和 system_profiler；有线、权限限制或系统隐藏 SSID 时返回空值。 | 在托管 Mac 核对实际硬件端口，在离线样本中验证带空格的服务名与已停用服务。 |
 
 在仓库的 **Actions → Platform verification → Run workflow** 中选择 `full`，可在一次性运行器重做验收。选择 `inventory` 只检查系统工具、活动网络服务和环回 ping。集成脚本限定在 GitHub 托管的临时 Mac 上执行。
 

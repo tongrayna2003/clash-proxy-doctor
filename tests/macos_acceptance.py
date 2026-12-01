@@ -87,7 +87,25 @@ def bench_checks():
 
 browser_results = {}
 def check_browser(lane, options):
-    observation = native_browser.browse(scratch / ("browser-" + lane), options)
+    observed_types = set()
+    stop = threading.Event()
+    def observe():
+        while not stop.is_set():
+            for conn in E.connections().get("connections") or []:
+                meta = conn.get("metadata", {})
+                if (meta.get("host") or "").lower().rstrip(".") == "chatgpt.com":
+                    observed_types.add(str(meta.get("type", "")))
+            stop.wait(.15)
+    observer = threading.Thread(target=observe, daemon=True)
+    observer.start()
+    try:
+        observation = native_browser.browse(scratch / ("browser-" + lane), options)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        observation = {"http": [], "title": "", "error": type(exc).__name__}
+    finally:
+        stop.set()
+        observer.join(timeout=3)
+    observation["core_inbound"] = sorted(observed_types)
     browser_results[lane] = observation
     print("BROWSER", lane, json.dumps(observation, ensure_ascii=False), flush=True)
 
@@ -234,6 +252,13 @@ try:
             break
         time.sleep(.25)
     check("authenticated mihomo /version", E.ping_api(E.settings())[0])
+    route = E.PLAT.default_route()
+    check("real default route, interface and link MTU", route["gateway"] and route["iface"] and E.PLAT.link_mtu())
+    gateway = route["gateway"]
+    capture_ping("mac-success", "-c", "3", "-W", "2000", "127.0.0.1")
+    capture_ping("mac-loss", "-c", "2", "-t", "3", "-W", "700", "192.0.2.1")
+    capture_ping("mac-df", "-D", "-c", "1", "-W", "1000", "-s", "32000", gateway)
+    print("Native link:", route["iface"], "MTU", E.PLAT.link_mtu(), "SSID available:", bool(E.PLAT.wifi_info().get("ssid")))
     # Verify curl with the bearer supplied through stdin, never through a log or argv.
     version = run("curl", "-fsS", "--noproxy", "*", "-K", "-", "http://127.0.0.1:9090/version",
                   input='header = "Authorization: Bearer ' + token + '"\n')
@@ -269,7 +294,8 @@ try:
     print(f"02 quick elapsed: {duration:.2f}s")
     check("02 all six quick sections under 40 seconds", duration < 40 and all(f"{i}. " in quick_text for i in range(1, 7)))
     excerpt = [line for line in quick_text.splitlines() if line.strip() and not line.startswith("=")]
-    native_browser.screenshot(scratch, "$ python3 scripts/doctor.py --quick\n" + "\n".join(excerpt[:18]).replace(str(home), "~"))
+    excerpt = "\n".join(excerpt[:18]).replace(str(home), "~").replace(gateway, "<gateway>")
+    native_browser.screenshot(scratch, "$ python3 scripts/doctor.py --quick\n" + excerpt)
     full = json.loads(cli("doctor.py", "--json"))
     check("03 full matrix, two bandwidth results and graded verdict", len(full["matrix"]) == 5
           and len(full["bandwidth"]) == 2 and full["verdict"]
@@ -283,9 +309,6 @@ try:
     oversize = E.ping_host(gateway, count=1, size=32000, nofrag=True)
     check("native oversized DF probe", oversize["df"])
 
-    capture_ping("mac-success", "-c", "3", "-W", "2000", "127.0.0.1")
-    capture_ping("mac-loss", "-c", "2", "-t", "3", "-W", "700", "192.0.2.1")
-    capture_ping("mac-df", "-D", "-c", "1", "-W", "1000", "-s", "32000", gateway)
     show = cli("fix.py", "show")
     check("08 runtime, config and Merge MTU agree", "mtu=1500" in show and show.count("tun.mtu=1500") == 2)
     service = mac.active_service()
@@ -367,7 +390,8 @@ try:
     for lane in ("system", "explicit", "utun"):
         observation = browser_results[lane]
         check("10/13 Chrome opened ChatGPT via " + lane,
-              200 in observation["http"] and "chatgpt" in observation["title"].lower())
+              200 in observation["http"] and "chatgpt" in observation["title"].lower()
+              and any(("tun" in v.casefold()) == (lane == "utun") for v in observation["core_inbound"]))
 finally:
     try:
         if original_proxy is not None:

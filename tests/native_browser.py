@@ -1,6 +1,7 @@
 """Browser acceptance helper for disposable macOS CI only."""
 import contextlib
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -19,7 +20,8 @@ def browse(profile, options):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     base = "http://127.0.0.1:" + str(port)
-    driver = subprocess.Popen([shutil.which("chromedriver") or "chromedriver", "--port=" + str(port)],
+    executable = shutil.which("chromedriver") or str(Path(os.getenv("CHROMEWEBDRIVER", "/usr/local/bin")) / "chromedriver")
+    driver = subprocess.Popen([executable, "--port=" + str(port)],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     def request(path, body=None, method=None):
         data = json.dumps(body).encode() if body is not None else None

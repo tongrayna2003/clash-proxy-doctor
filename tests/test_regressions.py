@@ -243,6 +243,14 @@ class PlatformTests(unittest.TestCase):
             writer.assert_not_called()
             setter.assert_not_called()
 
+    def test_nested_inactive_selector_route(self):
+        proxies = {"AI": {"type": "Selector", "now": "Old", "all": ["Old", "Regions"]},
+                   "Regions": {"type": "Selector", "now": "Fallback", "all": ["Fallback", "Desired"]},
+                   "Old": {"type": "URLTest", "now": "A", "all": ["A", "Desired"]}}
+        self.assertEqual(bench.selector_route("AI", "Desired", proxies),
+                         [("AI", "Regions", "Old"), ("Regions", "Desired", "Fallback")])
+        self.assertIsNone(bench.selector_route("AI", "Absent", proxies))
+
     def test_backups_unique_and_rollback(self):
         with tempfile.TemporaryDirectory() as folder:
             p = Path(folder) / "config.yaml"

@@ -53,6 +53,6 @@ python3 scripts/bench.py --all --times 5 --json
 python3 scripts/bench.py --all --bw --yes
 ```
 
-先按目标站点成功率，再按中位延迟，最后参考带宽。实切需要确认，测完读回原组选择。默认命令只测当前节点延迟。
+先按目标站点成功率，再按中位延迟，最后参考带宽。实切需要确认，测完读回原组选择。默认命令测量当前出口的延迟和 10 MB 带宽，保持节点选择。
 
 平台目录、安装步骤和参数见 README。排障判断和 20 个历史案例见手册。[使用说明](README.md) · [实战手册](references/playbook.md)

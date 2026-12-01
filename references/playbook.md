@@ -4,12 +4,12 @@
   lib_check.py / noint_check.py  →  scripts/_env.py + scripts/doctor.py + scripts/bench.py
   reload.py                      →  scripts/fix.py reload
   各种 probe_*.py / bench_e2e.py →  scripts/bench.py
-路径 /path/to/user//... 仅为当时环境示例，脚本已改为自动探测，无需照抄。
+路径 /path/to/user/... 仅为当时环境示例，脚本已改为自动探测，无需照抄。
 -->
 
 # 代理链路运维手册
 
-本手册保留原有 12 章、历史测量和结论。机场、节点、Wi-Fi、个人路径和可定位出口已替换为示例标识。历史脚本和部分 PATCH 片段记录当时的操作。当前修复入口为官方仓库中的 `scripts/fix.py`，调整 TUN 时须读取完整配置后合并。
+本手册保留原有 12 章、历史测量和结论。机场、节点、Wi-Fi、个人路径和可定位出口已替换为示例标识。历史脚本和部分 PATCH 片段记录当时的操作。当前修复入口为本项目的 `scripts/fix.py`，调整 TUN 时须读取完整配置后合并。
 
 > Clash Verge Rev + mihomo 的实战排障与调优全记录
 >

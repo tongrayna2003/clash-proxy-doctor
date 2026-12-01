@@ -1,90 +1,85 @@
 # clash-proxy-doctor
 
-诊断 Clash Verge Rev 和 mihomo 的代理链路。一次体检分别检查控制器、当前出口、DNS、路径 MTU、目标站点和带宽。日常扫描用控制器的 delay 接口，保留当前选择的节点。
+Clash Verge Rev 和 mihomo 的只读体检、节点测速与按需修复工具。它把「代理卡」拆成六组证据，分别检查环境、主链、DNS、路径 MTU、目标站点和带宽。先按严重度看结论，再决定是否修复。
 
-## 开始使用
+A standard-library diagnostic tool for Clash Verge Rev and mihomo. It measures the active route, compares nodes without changing the selected exit, and reads back configuration changes after a repair.
 
-需要 Python 3.9 或更高版本、curl 和系统 ping。Clash 客户端或 mihomo 应已启动，并开放 HTTP 控制器。可直接在仓库目录运行。
+## 安装 / Install
 
-```sh
-python3 scripts/doctor.py --quick
-python3 scripts/fix.py show
-python3 scripts/bench.py --all
-```
-
-Windows 使用 `py -3` 或 `python` 代替 `python3`。要安装成 Codex Skill，可运行以下命令。默认目录为 `~/.codex/skills/clash-proxy-doctor`，也可用 `--dest` 指定安装目录。安装只复制脚本和文档；检测到已有不同版本时会提示选择目录。
+需要 Python 3.9+、系统 curl 和 ping。运行中的 mihomo 提供 HTTP 控制器，可由 Clash Verge Rev、Mihomo Party 或 ClashX Meta 启动。诊断和测速使用当前用户权限。macOS TUN 的系统权限由客户端 helper 提供。
 
 ```sh
-python3 install.py
-# macOS 或 Linux 也可运行 sh install.sh
+git clone https://github.com/wulie0508-gif/clash-proxy-doctor.git
+cd clash-proxy-doctor
+./install.sh
+python3 ~/.workbuddy/skills/clash-proxy-doctor/scripts/doctor.py --quick
 ```
 
-## 选择命令
+默认安装到 `~/.workbuddy/skills/clash-proxy-doctor`。运行 `./install.sh --bin` 还能在 `~/.local/bin` 建立 `clash-doctor`、`clash-bench`、`clash-fix`。Windows 运行 `py -3 install.py`，或者直接用 `py -3 scripts/doctor.py --quick`。安装到 Codex 或其他位置时使用 `python3 install.py --dest <目标目录>`。已有不同版本时先备份，再选择新的安装目录。
 
-| 目标 | 命令 | 行为 |
+The default install creates a WorkBuddy skill under your home directory. Use `--bin` for shell commands on macOS and Linux, or run the scripts directly from a checkout. Runtime requirements are Python 3.9 or later, curl, ping, and a reachable mihomo HTTP controller. An authorized client helper handles TUN on macOS.
+
+## 使用 / Commands
+
+| 目的 / Goal | 在仓库内运行 / Command | 行为 / Effect |
 | --- | --- | --- |
-| 快速检查 | `python3 scripts/doctor.py --quick` | 读取环境、主链、DNS 和 MTU。 |
-| 完整体检 | `python3 scripts/doctor.py` | 增加目标站点矩阵，以及本地与代理各一次 10 MB 下载。加 `--json` 可读取结构化结果。 |
-| 比较候选节点 | `python3 scripts/bench.py --all` | 对每个节点请求同一目标，按成功次数和中位延迟排序。可用 `--url`、`--times`、`--group` 调整。 |
-| 测当前节点带宽 | `python3 scripts/bench.py --bw --yes` | 在当前链路下载 10 MB。 |
-| 实切测带宽 | `python3 scripts/bench.py --all --bw --yes` | 先零切换筛选，再切换当前链路的 Selector 测候选。实切会影响现有连接，结束时读回原选择。 |
-| 查看生效值 | `python3 scripts/fix.py show` | 读取文件和内核中的 TUN 启用状态、设备、栈与 MTU。 |
-| 改 TUN | `python3 scripts/fix.py mtu auto`、`tun on`、`stack default` | 同步写入基础配置及已有 Merge 模板，读取完整运行时 TUN、合并、PATCH 并复检。 |
-| 改 DNS 或嗅探 | `python3 scripts/fix.py fakeip on`、`sniffer off` | 备份后编辑，分别通过热载或运行时 PATCH 生效。 |
-| 开关系统代理 | `python3 scripts/fix.py sysproxy on`、`sysproxy off` | macOS 按默认路由对应的网络服务操作，修改前记录快照。 |
-| 还原 Mac 原代理 | `python3 scripts/fix.py sysproxy restore` | 恢复原服务的三个代理端点、启用状态、绕过列表和 Verge 原开关。 |
+| 快速体检 / Quick report | `python3 scripts/doctor.py --quick` | 展示六段，缩短 ICMP 采样，标明跳过的矩阵和带宽。 |
+| 完整体检 / Full report | `python3 scripts/doctor.py` | 比较显式代理与裸连/TUN；本地和代理各下载 10 MB。 |
+| 当前出口 / Current exit | `python3 scripts/bench.py` | 当前链路延迟和一次 10 MB 带宽，保持所选节点。 |
+| 全组延迟 / Rank nodes | `python3 scripts/bench.py --all` | 仅用 GET delay 扫描，可指定 `--url`、`--times`、`--group`。 |
+| 实切带宽 / Switch and measure | `python3 scripts/bench.py --all --bw --yes` | 确认后切换、预热、下载，结束还原并读回原选择。 |
+| 核对设置 / Inspect state | `python3 scripts/fix.py show` | 对照运行值、config.yaml、Merge.yaml 和客户端开关。 |
+| 修复并复检 / Apply a repair | `python3 scripts/fix.py mtu auto` | 先备份，按实测修改，读回 MTU 和 TUN 启用值。 |
+| 系统代理 / System proxy | `python3 scripts/fix.py sysproxy on` | 在活动网络服务启用代理。用 `off` 关闭、`restore` 还原。 |
 
-上表省略的前缀均为 `python3 scripts/fix.py`。手动 MTU 的例子是 `fix.py mtu 1280`。TUN 栈可选 `gvisor`、`system`、`mixed` 或 `default`。macOS 的 `default` 选 gvisor，其他两种平台选 mixed。诊断过程只读。修复前创建同目录的 `.bak-<时间戳>-<唯一后缀>`，写入后核对运行结果。DNS 热载可确认内核接受配置，实际域名解析效果由 DNS 体检核对。
+`doctor.py` 和 `bench.py` 可加 `--json`。stdout 输出 JSON，过程信息写入 stderr。使用 `python3 scripts/fix.py --help` 查看 TUN、栈、嗅探、DNS 和热载命令。MTU、栈及 TUN 开关更新前，fix 会备份文件，读取并合并完整的运行时 TUN 配置，再验证结果。
 
-## 读懂结果
+### 会打断连接或改配置吗？
 
-按「致命、阻断、严重、注意、提示」顺序处理。先改一项，再复检。选择节点先看对目标站点的成功率，再看成功请求的中位延迟，最后参考实测带宽。一次 401 或 403 表示收到了 HTTP 响应；目标业务是否可用，还取决于响应内容。未得到 ping 统计时，JSON 中的丢包率为 `null`。
+体检和全组延迟扫描保持所有 Selector 的 `now`。扫描用 `GET /proxies/<node>/delay` 暂借该节点发请求。显式 `--bw` 必须同时提供 `--yes`。`--all --bw --yes` 会切换节点，活跃连接可能中断。默认当前出口的 10 MB 下载会占用带宽。修复操作会写配置，写入前在原目录生成带唯一后缀的备份。
 
-## 配置发现
+A quick or full diagnosis reads configuration and sends test traffic. A group latency scan leaves every selection in place. The bandwidth comparison switches selectors and may interrupt existing connections. It requires `--all --bw --yes` and verifies restoration afterward. File repairs create backups first.
 
-| 环境变量 | 用途 |
+### 怎样读结果？
+
+先看成功率，再看成功请求的中位延迟，最后看 10 MB 吞吐。在严重度相同的情况下，优先核对本地网关和直连结果。401 或 403 表示目标服务器作出了 HTTP 响应，业务是否可用还要看浏览器页面。系统无法提供可靠的 ping 观测时，丢包率呈现为 `null`。[常见误判 / FAQ](docs/faq.md)
+
+## 配置 / Configuration
+
+| 变量 | 用途 / Purpose |
 | --- | --- |
-| `CLASH_VERGE_DIR` | 优先查找此目录的 `config.yaml` 或 `verge.yaml`。 |
-| `CLASH_API` | HTTP 控制器地址，内置默认值为 `http://127.0.0.1:9097`。 |
-| `CLASH_SECRET` | 控制器 Bearer 密钥。报告只显示是否已设置。 |
-| `CLASH_PROXY` | curl 显式探测的代理地址。默认使用配置中的混合端口，缺省为 7897。 |
+| `CLASH_VERGE_DIR` | 优先读取的客户端配置目录 / client directory override. |
+| `CLASH_API` | 控制器地址 / HTTP controller. Default `http://127.0.0.1:9097`. |
+| `CLASH_SECRET` | 控制器密钥 / bearer credential. Output reports whether a value is set. |
+| `CLASH_PROXY` | 显式代理地址 / proxy for comparison requests. Defaults to the configured mixed port, or 7897. |
 
-macOS 依次查找 Verge Rev 的 Application Support 目录、`~/.config/clash-verge`、Mihomo Party、`~/.config/clash.meta`、`~/.config/clash`。有订阅索引时按 current UID 找同一条目的 file。没有索引时直接读取单文件 `config.yaml`。
+macOS 自动查找五种客户端目录布局。本机控制器不可达时，体检尝试 9090、9097、6170。遇到认证错误会报告原端点的问题。macOS TUN 无法启用时先查 Verge 服务模式、helper、launchd 和内核实际设备。系统代理快照和授权步骤见平台说明。[macOS 使用说明](docs/macos.md)
 
-诊断发现本机控制器不可达时，会按 9090、9097、6170 的顺序请求 `/version`。命中后只更新本次体检的地址。收到 401 或 403 时保留原地址并报告认证失败。后续独立运行的修复命令如需使用该地址，可显式设置 `CLASH_API`。
+## 验证 / Verification
 
-## macOS 系统代理与 TUN
+离线测试只使用固定样本、临时目录和环回服务。安装 pytest 后可以断网执行。跨平台流水线另行运行原生集成验收。[macOS 实测记录](references/macos-validation.md)
 
-系统代理快照位于 `~/.cache/clash-proxy-doctor/sysproxy-snapshot.json`。首次改动保存快照，连续执行 on/off 保留最初的设置。off 只关闭启用状态，restore 恢复原来的服务器和端口，包括原本留空的字段。认证代理的凭据由系统钥匙串管理。macOS 可能弹出系统授权提示。
+```sh
+python3 -m pip install pytest
+python3 -m pytest tests/ -q
+python3 -m py_compile scripts/*.py
+```
 
-还原时会先尝试当前权限。系统要求额外授权时，在已登录的桌面会话中按系统提示操作。无交互的 CI 必须具有相应网络偏好写权限，快照会一直保留到复检成功。
-
-Verge 运行且已开启系统代理时，on 只核对系统状态。off 先更新 Verge 开关，并核对应用是否已接手。若运行中的 Verge 仍掌管与快照不同的代理，退出 Verge 后可执行 restore。找不到与默认接口唯一对应的已启用网络服务时，工具会停止修改并给出原因。
-
-TUN 诊断分别列出 helper 文件、launchd 服务和 UP 状态的 utun。其他 VPN 也可能创建 utun。应同时核对内核报告的设备和启用值。缺少 helper 时，在 Clash Verge 的设置中安装服务模式并授权。已安装但服务未加载时，按体检结果核对对应的 launchd label。
-
-## 平台与验证
+## 架构 / Architecture
 
 ```mermaid
 flowchart TB
-    subgraph Local["本机"]
-        CLI["doctor.py / bench.py / fix.py"] --> Env["_env.py · 配置与探测"]
-        Env --> Core["mihomo HTTP 控制器"]
-        Core -->|运行状态、选择组、拨测结果| Env
-        Env --> Host["_platforms.py · 平台选择"]
-        Host --> Win["_plat_win.py · WinINET / netsh"]
-        Host --> Mac["_plat_mac.py · networksetup / launchd / SystemConfiguration"]
-        Host --> Linux["_plat_linux.py · iputils / GNOME gsettings"]
+    subgraph Local["本机 / Local machine"]
+        CLI["doctor.py · bench.py · fix.py"] --> Env["_env.py · 配置、链路与探测"]
+        Env --> Core["mihomo HTTP controller"]
+        Core -->|运行状态和拨测结果| Env
+        Env --> Host["_plat.py · Platform"]
+        Host --> Win["Windows · WinINET / netsh"]
+        Host --> Mac["macOS · SystemConfiguration / launchd / networksetup"]
+        Host --> Linux["Linux · iputils / GNOME gsettings"]
     end
-    Core --> Target["外部目标站点"]
+    Core -->|节点拨测| Target["外部目标 / Test destinations"]
+    Env -->|直连与显式代理比较| Target
 ```
 
-新增平台时，添加 `scripts/_plat_<sys.platform>.py`，实现与现有后端相同的目录、ping、Wi-Fi、TUN 诊断和系统代理接口。Windows 和 Linux 保留各自的系统代理实现。Linux 代理设置用于 GNOME 桌面会话。
-
-```sh
-python3 -B -m unittest discover -s tests -v
-```
-
-离线回归使用本地 HTTP 控制器和固定的操作系统输出样本。仓库内的手动 GitHub Actions 工作流还可在一次性 macOS 运行器上安装指定版本的上游软件、修改系统代理、创建测试 utun 并复原。[macOS 验收矩阵](references/macos-validation.md) · [实战手册与 20 个案例](references/playbook.md)
-
-项目采用 [MIT 许可证](LICENSE)。
+实现其他系统时，可按 `scripts/_plat_base.py` 的接口添加后端。测量依据和历史案例保存在手册，版本变化见更新记录。[实战手册](references/playbook.md) · [Changelog](CHANGELOG.md) · [MIT License](LICENSE)

@@ -20,7 +20,7 @@ def candidate_dirs(home):
 
 def ping_command(host, count, size, nofrag):
     cmd = ["ping", "-n", str(count), "-w", "2000"]
-    if size is not None:
+    if size:
         cmd += ["-l", str(size)]
     if nofrag:
         cmd.append("-f")
@@ -132,7 +132,8 @@ class WinPlatform(CommonPlatform):
         snap["ProxyEnable"] = [int(on), winreg.REG_DWORD]
         if on:
             snap.update(ProxyServer=[f"{host}:{port}", winreg.REG_SZ], ProxyOverride=["<local>", winreg.REG_SZ])
-        return self.sysproxy_restore(snap)
+        self.sysproxy_restore(snap)
+        return result(f"  注册表已更新: ProxyEnable={int(on)}  ProxyServer={host}:{port}")
 
 
 Backend = WinPlatform

@@ -7,11 +7,16 @@ on:
         type: choice
         default: full
         options: [full, inventory]
+      macos_image:
+        description: Apple Silicon runner
+        type: choice
+        default: macos-15
+        options: [macos-15, macos-26]
 permissions:
   contents: read
 jobs:
   macos:
-    runs-on: macos-15
+    runs-on: ${{ inputs.macos_image }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
