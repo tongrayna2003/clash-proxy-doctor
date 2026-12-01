@@ -138,6 +138,10 @@ def _mtu_probe(size: int, tries: int = 2) -> dict:
 def check_mtu(cur_tun_mtu: int | None) -> dict:
     hr("4. 路径 MTU 与丢包")
     dom = E.ping_host("223.5.5.5", count=10)
+    if dom.get("error"):
+        print(f"  系统无法执行 ping（{dom['error']}），跳过 ICMP 和路径 MTU。")
+        return {"domestic": dom, "intl": {}, "ladder": {}, "best": None, "ideal": None,
+                "probe_usable": False, "noisy": False, "icmp_blocked": True}
     dom_ok = dom["loss"] is not None and dom["loss"] < 50 and dom["avg"] is not None
     if dom_ok:
         print(f"  国内 223.5.5.5     丢包 {dom['loss']}%  平均 {dom['avg']} ms")

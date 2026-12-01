@@ -15,7 +15,7 @@ case $(uname -m) in
   *) echo "This acceptance fixture pins arm64 release binaries." >&2; exit 2 ;;
 esac
 fetch() {
-  curl --fail --silent --show-error --location --retry 3 "$1" -o "$2"
+  curl --fail --silent --show-error --location --retry 2 --connect-timeout 10 --max-time 120 "$1" -o "$2"
   echo "$3  $2" | shasum -a 256 -c -
 }
 fetch "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-darwin-arm64-v1.19.34.gz" "$SCRATCH/core.gz" 1a7a20eca63fbbaec90137717465bfde488d0db2a3a79b8fadebf9b2545b6e4c

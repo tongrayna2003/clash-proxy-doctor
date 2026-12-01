@@ -1,8 +1,12 @@
 """Select one OS backend. An additional OS can supply _plat_<sys.platform>.py."""
 import importlib
+import json
 import os
 import subprocess
 import sys
+import tempfile
+import time
+from pathlib import Path
 
 
 def load(name=None):
@@ -31,3 +35,14 @@ def command(*args, optional=False):
             return ""
         raise RuntimeError(f"{args[0]} {args[1]} 执行失败，请检查网络服务和系统授权")
     return output.strip()
+
+
+def backup_system(name, values):
+    directory = Path.home() / ".cache" / "clash-proxy-doctor"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory,
+                                     prefix=f"{name}.bak-{stamp}-", suffix=".json", delete=False) as f:
+        json.dump(values, f, ensure_ascii=False, indent=2)
+        f.flush()
+        os.fsync(f.fileno())

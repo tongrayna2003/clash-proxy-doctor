@@ -74,8 +74,20 @@ def yaml_top(text: str, key: str) -> str | None:
     m = re.search(rf"^{re.escape(key)}:[ \t]*(.*)$", text, re.M)
     if not m:
         return None
-    v = m.group(1).split("#", 1)[0].strip().strip("\"'")
-    return v or None
+    value = m.group(1).strip()
+    # A hash in a quoted controller secret is data. YAML comments need separation.
+    if value.startswith("'"):
+        quoted = re.match(r"^'((?:[^']|'')*)'(?:\s*#.*)?$", value)
+        if quoted:
+            return quoted[1].replace("''", "'") or None
+    if value.startswith('"'):
+        try:
+            parsed, _ = json.JSONDecoder().raw_decode(value)
+            return parsed or None
+        except ValueError:
+            pass
+    value = re.split(r"(?:^|\s+)#", value, maxsplit=1)[0].strip()
+    return value or None
 
 
 def active_profile(vd: Path | None) -> Path | None:
@@ -89,9 +101,19 @@ def active_profile(vd: Path | None) -> Path | None:
     text = idx.read_text(encoding="utf-8", errors="replace")
     cur = yaml_top(text, "current")
     if cur:
-        m = re.search(rf"uid:\s*{re.escape(cur)}\b.*?file:\s*(\S+)", text, re.S)
-        if m and (vd / "profiles" / m.group(1)).exists():
-            return vd / "profiles" / m.group(1)
+        items = re.search(r"^items:[ \t]*(?:#.*)?\n(?:[ \t]*\n)*([ \t]*)-\s", text, re.M)
+        if items:
+            prefix = re.escape(items[1])
+            for entry in re.split(rf"^{prefix}-[ \t]+", text[items.start():], flags=re.M)[1:]:
+                fields = "\n".join(line.lstrip() for line in entry.splitlines()
+                                   if re.match(r"^\s*(?:uid|file):", line))
+                if yaml_top(fields, "uid") == cur:
+                    name = yaml_top(fields, "file")
+                    if name and name == Path(name).name:
+                        path = vd / "profiles" / name
+                        return path if path.is_file() else None
+                    break
+        return None
     # current 缺失时退化为最近修改的订阅
     files = [p for p in (vd / "profiles").glob("*.yaml")
              if not re.search(r"\.bak|Merge", p.name)] if (vd / "profiles").is_dir() else []
@@ -459,8 +481,8 @@ def ping_host(host: str, count: int = 5, size: int | None = None,
         out, err, complete = proc.stdout, proc.stderr, True
     except subprocess.TimeoutExpired as exc:
         out, err, complete = exc.stdout, exc.stderr, False
-    except OSError:
-        out, err, complete = b"", b"", False
+    except OSError as exc:
+        return {**parse_ping("", count, completed=False), "error": type(exc).__name__}
     text = ((out or b"") + b"\n" + (err or b"")).decode("utf-8", "replace")
     return parse_ping(text, count, completed=complete)
 

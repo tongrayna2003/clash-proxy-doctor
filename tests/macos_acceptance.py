@@ -25,9 +25,12 @@ def run(*args, **kw):
     return subprocess.run(args, check=True, capture_output=True, text=True, timeout=kw.pop("timeout", 60), **kw).stdout.strip()
 
 
-def cli(script, *args, env=None):
-    result = subprocess.run([sys.executable, "-B", str(ROOT / "scripts" / script), *args],
-                            env=env, capture_output=True, text=True, timeout=300)
+def cli(script, *args, env=None, preauthorized=False):
+    cmd = [sys.executable, "-B", str(ROOT / "scripts" / script), *args]
+    if preauthorized:
+        cmd = ["sudo", "-n", "/usr/bin/env", "HOME=" + str(home), *cmd]
+    result = subprocess.run(cmd, env=env, capture_output=True, text=True,
+                            timeout=300 if script == "doctor.py" else 45)
     assert token not in result.stdout + result.stderr, "CLI disclosed its controller credential"
     if result.returncode:
         raise RuntimeError(f"{script} {' '.join(args)} exited {result.returncode}: " + result.stderr[-500:])
@@ -140,7 +143,14 @@ try:
     after = mac.proxy_state(service)
     check("off changed only enable flags", mac._matches(after, "off", 17897) and after["bypass"] == before["bypass"]
           and all(after[k]["port"] == before[k]["port"] and after[k]["server"] == before[k]["server"] for k in mac.LANES))
-    cli("fix.py", "sysproxy", "restore")
+    try:
+        cli("fix.py", "sysproxy", "restore")
+        print("System proxy restored as the runner user.")
+    except RuntimeError as exc:
+        if "需要系统授权" not in str(exc):
+            raise
+        cli("fix.py", "sysproxy", "restore", preauthorized=True)
+        print("Exact restore used the runner's preauthorized administrator context.")
     check("exact native restore, including previously empty endpoints and Verge switch",
           not snap.exists() and mac.proxy_state(service) == original_state and mac._preferences(service)[1] == original_raw
           and E.settings()["sysproxy"] == "false")
@@ -170,7 +180,10 @@ try:
 finally:
     try:
         if original_proxy is not None:
-            mac._restore_service(original_proxy)
+            if mac._preferences(original_proxy["service"])[1] != original_proxy["raw"]:
+                snapshot = home / ".cache/clash-proxy-doctor/sysproxy-snapshot.json"
+                if snapshot.exists():
+                    cli("fix.py", "sysproxy", "restore", preauthorized=True)
     finally:
         subprocess.run(["sudo", "-n", "pkill", "-TERM", "-f", str(scratch / "mihomo")], capture_output=True)
         try:

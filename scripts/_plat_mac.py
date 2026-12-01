@@ -7,6 +7,7 @@ import os
 import plistlib
 import re
 import subprocess
+import sys
 import tempfile
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -122,7 +123,20 @@ def proxy_state(service):
     return state
 
 
+class _AuthorizationNeeded(RuntimeError):
+    pass
+
+
 def _preferences(service, *, service_id=None, replace=None):
+    try:
+        return _native_preferences(service, service_id, replace, interactive=False)
+    except _AuthorizationNeeded:
+        if os.geteuid() == 0 or not sys.stdin.isatty():
+            raise RuntimeError("精确恢复网络偏好需要系统授权，请在交互式终端重新执行") from None
+        return _native_preferences(service, service_id, replace, interactive=True)
+
+
+def _native_preferences(service, service_id, replace, interactive):
     """Read/restore the exact keys, including absent endpoints, using Apple's SystemConfiguration.
     Keychain credentials and unrelated PAC/WPAD settings are outside this edit.
     """
@@ -155,7 +169,7 @@ def _preferences(service, *, service_id=None, replace=None):
             return plistlib.loads(C.string_at(data_bytes(data), data_len(data)))
 
         title = string("clash-proxy-doctor")
-        if replace is None:
+        if not interactive:
             prefs = own(bind(sc, "SCPreferencesCreate", ptr, ptr, ptr, ptr)(None, title, None))
         else:
             security = C.CDLL("/System/Library/Frameworks/Security.framework/Security")
@@ -166,8 +180,9 @@ def _preferences(service, *, service_id=None, replace=None):
             stack.callback(bind(security, "AuthorizationFree", C.c_int, ptr, C.c_uint32), auth, 0)
             prefs = own(bind(sc, "SCPreferencesCreateWithAuthorization", ptr, ptr, ptr, ptr, ptr)(
                 None, title, None, auth))
-            if not bind(sc, "SCPreferencesLock", flag, ptr, flag)(prefs, True):
-                raise RuntimeError("无法锁定网络设置，请检查系统授权")
+        if replace is not None:
+            if not bind(sc, "SCPreferencesLock", flag, ptr, flag)(prefs, False):
+                raise _AuthorizationNeeded("无法锁定网络设置，请检查权限或其他网络设置操作")
             stack.callback(bind(sc, "SCPreferencesUnlock", flag, ptr), prefs)
 
         current = own(bind(sc, "SCNetworkSetCopyCurrent", ptr, ptr)(prefs))
@@ -177,7 +192,8 @@ def _preferences(service, *, service_id=None, replace=None):
         get_id = bind(sc, "SCNetworkServiceGetServiceID", ptr, ptr)
         for idx in range(bind(cf, "CFArrayGetCount", size, ptr)(services)):
             item = at(services, idx)
-            if decode(get_name(item)) != service:
+            item_name = get_name(item)
+            if not item_name or decode(item_name) != service:
                 continue
             identity = decode(get_id(item))
             if service_id and identity != service_id:
@@ -197,7 +213,7 @@ def _preferences(service, *, service_id=None, replace=None):
                     raise RuntimeError("系统拒绝写入网络服务")
                 for operation in ("SCPreferencesCommitChanges", "SCPreferencesApplyChanges"):
                     if not bind(sc, operation, flag, ptr)(prefs):
-                        raise RuntimeError("网络偏好提交或应用失败，请检查系统授权")
+                        raise _AuthorizationNeeded("网络偏好提交或应用失败，请检查系统授权")
             return identity, saved
     raise RuntimeError("当前网络位置中找不到快照所属的网络服务")
 

@@ -83,7 +83,7 @@ def bench_switching(nodes: list[str], group: str, s: dict, times: int,
         if orig:
             if not E.set_node(gname, orig, s):
                 raise RuntimeError("无法确认原选择已还原，请检查组的 now")
-            print(f"\\n  已还原并复检：{E.public_text(gname, s['secret'])} → {E.public_text(orig, s['secret'])}")
+            print(f"\n  已还原并复检：{E.public_text(gname, s['secret'])} → {E.public_text(orig, s['secret'])}")
     return rows
 
 

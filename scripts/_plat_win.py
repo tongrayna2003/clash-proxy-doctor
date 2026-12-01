@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
+from _platforms import backup_system
 
 DEFAULT_STACK = "mixed"
 
@@ -51,14 +52,35 @@ def system_proxy(action, port, settings, write_verge):
     enabled = action == "on"
     path = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
-        write_verge(settings, action)
+        wanted = {"ProxyEnable": (int(enabled), winreg.REG_DWORD)}
         if enabled:
-            winreg.SetValueEx(key, "ProxyServer", 0, winreg.REG_SZ, f"127.0.0.1:{port}")
-            winreg.SetValueEx(key, "ProxyOverride", 0, winreg.REG_SZ, "<local>")
-        winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, int(enabled))
-        for option in (39, 37):
-            ctypes.windll.wininet.InternetSetOptionW(0, option, 0, 0)
-        actual = winreg.QueryValueEx(key, "ProxyEnable")[0]
-        if actual != int(enabled) or (enabled and winreg.QueryValueEx(key, "ProxyServer")[0] != f"127.0.0.1:{port}"):
-            raise RuntimeError("WinINET 复检与请求状态不符")
+            wanted.update(ProxyServer=(f"127.0.0.1:{port}", winreg.REG_SZ), ProxyOverride=("<local>", winreg.REG_SZ))
+        before = {}
+        for name in wanted:
+            try:
+                before[name] = winreg.QueryValueEx(key, name)
+            except FileNotFoundError:
+                before[name] = None
+        backup_system("wininet", before)
+        write_verge(settings, action)
+        applied = []
+        try:
+            for name in ("ProxyServer", "ProxyOverride", "ProxyEnable"):
+                if name in wanted and wanted[name] != before[name]:
+                    value, kind = wanted[name]
+                    winreg.SetValueEx(key, name, 0, kind, value)
+                    applied.append(name)
+            if any(winreg.QueryValueEx(key, name) != value for name, value in wanted.items()):
+                raise RuntimeError("WinINET 复检与请求状态不符")
+        except (OSError, RuntimeError):
+            for name in reversed(applied):
+                if before[name] is None:
+                    winreg.DeleteValue(key, name)
+                else:
+                    value, kind = before[name]
+                    winreg.SetValueEx(key, name, 0, kind, value)
+            raise
+        finally:
+            for option in (39, 37):
+                ctypes.windll.wininet.InternetSetOptionW(0, option, 0, 0)
     print(f"  WinINET 复检通过：系统代理 {action}")

@@ -1,5 +1,5 @@
 """Linux: iputils, wireless-tools and GNOME desktop proxy settings."""
-from _platforms import command
+from _platforms import backup_system, command
 
 DEFAULT_STACK = "mixed"
 
@@ -32,14 +32,25 @@ def system_proxy(action, port, settings, write_verge):
     if action == "restore":
         raise ValueError("sysproxy restore 适用于 macOS")
     schema = "org.gnome.system.proxy"
-    command("gsettings", "get", schema, "mode")
-    write_verge(settings, action)
+    changes = []
     if action == "on":
         for proto in ("http", "https"):
-            command("gsettings", "set", f"{schema}.{proto}", "host", "127.0.0.1")
-            command("gsettings", "set", f"{schema}.{proto}", "port", str(port))
+            changes.extend([(f"{schema}.{proto}", "host", "'127.0.0.1'"), (f"{schema}.{proto}", "port", str(port))])
     mode = "manual" if action == "on" else "none"
-    command("gsettings", "set", schema, "mode", mode)
-    if command("gsettings", "get", schema, "mode").strip("'") != mode:
-        raise RuntimeError("GNOME 系统代理复检失败，请检查桌面会话")
+    changes.append((schema, "mode", repr(mode)))
+    previous = {(key, field): command("gsettings", "get", key, field) for key, field, _ in changes}
+    backup_system("gnome", [[k, f, v] for (k, f), v in previous.items()])
+    write_verge(settings, action)
+    applied = []
+    try:
+        for key, field, value in changes:
+            if previous[key, field] != value:
+                command("gsettings", "set", key, field, value)
+                applied.append((key, field))
+            if command("gsettings", "get", key, field) != value:
+                raise RuntimeError("GNOME 系统代理复检失败，请检查桌面会话")
+    except RuntimeError:
+        for key, field in reversed(applied):
+            command("gsettings", "set", key, field, previous[key, field])
+        raise
     print(f"  GNOME 复检通过：系统代理 {mode}")

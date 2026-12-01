@@ -38,8 +38,9 @@ jobs:
   regression:
     if: inputs.suite == 'full'
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:

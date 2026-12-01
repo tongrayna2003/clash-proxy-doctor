@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+.DS_Store
+*.bak-*
+sysproxy-snapshot.json
+config.yaml
+verge.yaml
+profiles.yaml
+profiles/
+.env
+.env.*
