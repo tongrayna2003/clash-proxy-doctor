@@ -1,1 +1,5 @@
 ping: sendto: Message too long
+PING 192.0.2.1 (192.0.2.1): 32000 data bytes
+
+--- 192.0.2.1 ping statistics ---
+1 packets transmitted, 0 packets received, 100.0% packet loss

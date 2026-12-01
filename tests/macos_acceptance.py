@@ -289,6 +289,7 @@ try:
             public["api"] = "http://127.0.0.1:1"
             check("empty-secret live core discovered on port 6170",
                   E.discover_controller(public)[0] and public["api"].endswith(":6170"))
+            check("native listener inventory and core process", 6170 in E.PLAT.listening_ports() and E.PLAT.app_running())
             bench_checks()
         finally:
             open_core.terminate()
@@ -328,6 +329,9 @@ try:
     original_proxy = {"service": service, "id": identity, "raw": original_raw, "state": original_state}
     print("Default network service:", service)
     cli("fix.py", "sysproxy", "on")
+    lane = E.PLAT.sysproxy_get()
+    check("native proxy getter reports active service, enable flag and loopback endpoint",
+          lane == {"enabled": True, "server": "127.0.0.1", "port": 17897, "service": service})
     before = mac.proxy_state(service)
     check("native HTTP/HTTPS/SOCKS loopback endpoints and bypasses", mac._matches(before, "on", 17897))
     snap = home / ".cache/clash-proxy-doctor/sysproxy-snapshot.json"
@@ -377,20 +381,28 @@ try:
     check("real UP utun matches core device", cfg["enable"] and diag["utun_up"] and diag["utun_iface"] == device)
     cli("fix.py", "mtu", "1400")
     check("MTU PATCH preserved enabled utun", E.tun_config()["enable"] and E.tun_config()["mtu"] == 1400)
-    cli("fix.py", "mtu", "auto")
-    cfg = E.tun_config()
-    persisted = [fix.block_get(f.read_text(encoding="utf-8"), "tun", "mtu") for f in (config, vd / "profiles/Merge.yaml")]
-    measure("09 mtu auto matches both files and preserves live TUN", cfg["enable"] and persisted == [str(cfg["mtu"])] * 2)
-    print("09 auto MTU:", cfg["mtu"], "TUN enabled:", cfg["enable"])
-    addresses = run("dig", "@127.0.0.1", "-p", "15353", "+short", "chatgpt.com", "A").splitlines()
-    fake = next(ip for ip in addresses if ipaddress.ip_address(ip) in ipaddress.ip_network("198.18.0.0/16"))
-    run("sudo", "-n", "route", "-n", "add", "-host", fake, "-interface", device)
     try:
-        check("13 browser destination routed through the real utun", re.search(r"^\s*interface:\s*" + device + r"$",
-              run("route", "-n", "get", fake), re.M))
-        check_browser("utun", ["--no-proxy-server", "--host-resolver-rules=MAP chatgpt.com " + fake])
-    finally:
-        run("sudo", "-n", "route", "-n", "delete", "-host", fake)
+        cli("fix.py", "mtu", "auto")
+        cfg = E.tun_config()
+        persisted = [fix.block_get(f.read_text(encoding="utf-8"), "tun", "mtu") for f in (config, vd / "profiles/Merge.yaml")]
+        measure("09 mtu auto matches both files and preserves live TUN", cfg["enable"] and persisted == [str(cfg["mtu"])] * 2)
+        print("09 auto MTU:", cfg["mtu"], "TUN enabled:", cfg["enable"])
+    except (RuntimeError, subprocess.TimeoutExpired) as exc:
+        print("09 auto MTU:", E.public_text(exc, token))
+        measure("09 mtu auto applied and verified", False)
+    try:
+        addresses = run("dig", "@127.0.0.1", "-p", "15353", "+short", "chatgpt.com", "A").splitlines()
+        fake = next(ip for ip in addresses if ipaddress.ip_address(ip) in ipaddress.ip_network("198.18.0.0/16"))
+        run("sudo", "-n", "route", "-n", "add", "-host", fake, "-interface", device)
+        try:
+            check("13 browser destination routed through the real utun", re.search(r"^\s*interface:\s*" + device + r"$",
+                  run("route", "-n", "get", fake), re.M))
+            check_browser("utun", ["--no-proxy-server", "--host-resolver-rules=MAP chatgpt.com " + fake])
+        finally:
+            run("sudo", "-n", "route", "-n", "delete", "-host", fake)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, StopIteration, AssertionError) as exc:
+        print("13 TUN browser fixture:", type(exc).__name__, E.public_text(exc, token)[:220])
+        browser_results["utun"] = {"title": "", "http": [], "core_inbound": []}
     check("fix show reports actual device and stack", device in cli("fix.py", "show"))
     cli("fix.py", "tun", "off")
     cli("fix.py", "sniffer", "on")

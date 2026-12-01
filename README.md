@@ -44,6 +44,19 @@ A quick or full diagnosis reads configuration and sends test traffic. A group la
 
 先看成功率，再看成功请求的中位延迟，最后看 10 MB 吞吐。在严重度相同的情况下，优先核对本地网关和直连结果。401 或 403 表示目标服务器作出了 HTTP 响应，业务是否可用还要看浏览器页面。系统无法提供可靠的 ping 观测时，丢包率呈现为 `null`。[常见误判 / FAQ](docs/faq.md)
 
+### 扫描前后的主链 / Evidence of zero switching
+
+以下是 Intel Mac 上两次真实的 `E.chain()` 返回值。mihomo 的 AI 组含两个可拨测的测试出口，扫描前后都选择 DIRECT。两个候选均返回一次有效延迟。随后用显式确认的带宽模式实切 Local-A，测量结束后也读回了原选择。[原始运行记录](https://github.com/wulie0508-gif/clash-proxy-doctor/actions/runs/46690155697/job/142795018606)
+
+```text
+Before bench.py --all   (['AI', 'DIRECT'], 'DIRECT')
+After  bench.py --all   (['AI', 'DIRECT'], 'DIRECT')
+```
+
+![macOS 快速体检的实际终端输出，显示控制器、配置漂移和当前主链](docs/doctor-macos.png)
+
+截图取自同一台 Mac 的 `doctor.py --quick` 输出节选。配置要求启用 TUN，内核当时报告关闭。示例隐藏了网关地址，展示的是安装 helper 前的状态。
+
 ## 配置 / Configuration
 
 | 变量 | 用途 / Purpose |

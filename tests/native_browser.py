@@ -46,7 +46,7 @@ def browse(profile, options):
         except urllib.error.HTTPError:
             pass
         title = request(session + "/title")
-        entries = request(session + "/log", {"type": "performance"})
+        entries = request(session + "/se/log", {"type": "performance"})
         observed = []
         for row in entries:
             msg = json.loads(row["message"])["message"]
@@ -69,7 +69,23 @@ def screenshot(folder, transcript):
     display.write_text('<meta charset="utf-8"><style>html{background:#16212b;color:#e4edf1}pre{font:22px/1.45 Menlo,monospace;white-space:pre-wrap;margin:30px}</style><pre>'
                        + html.escape(transcript) + "</pre>", encoding="utf-8")
     target = Path(folder).parent / "doctor-macos.png"
-    subprocess.run([CHROME, "--headless=new", "--disable-background-networking", "--no-first-run",
-                    "--user-data-dir=" + str(folder / "screen-profile"), "--window-size=1240,840",
-                    "--screenshot=" + str(target), display.as_uri()], capture_output=True, check=True, timeout=40)
-    assert target.is_file() and target.stat().st_size > 1000
+    chrome = subprocess.Popen([CHROME, "--headless=new", "--disable-background-networking", "--no-first-run",
+                               "--user-data-dir=" + str(folder / "screen-profile"), "--window-size=1240,840",
+                               "--screenshot=" + str(target), display.as_uri()],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(150):
+            if target.is_file() and target.read_bytes().endswith(bytes.fromhex("0000000049454e44ae426082")):
+                return
+            if chrome.poll() is not None:
+                break
+            time.sleep(.2)
+        raise RuntimeError("Chrome did not write a complete PNG")
+    finally:
+        if chrome.poll() is None:
+            chrome.terminate()
+            try:
+                chrome.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                chrome.kill()
+                chrome.wait(timeout=5)
