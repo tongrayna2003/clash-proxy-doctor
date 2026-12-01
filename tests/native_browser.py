@@ -15,7 +15,7 @@ CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def browse(profile, options):
+def browse(profile, options, hosts):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -38,23 +38,30 @@ def browse(profile, options):
                 time.sleep(.2)
         session = "/session/" + request("/session", {"capabilities": {"alwaysMatch": {
             "browserName": "chrome", "pageLoadStrategy": "eager", "goog:loggingPrefs": {"performance": "ALL"},
-            "goog:chromeOptions": {"binary": CHROME, "args": ["--headless=new", "--disable-quic",
+            "goog:chromeOptions": {"binary": CHROME, "args": ["--disable-quic",
                 "--disable-background-networking", "--no-first-run", "--user-data-dir=" + str(profile), *options]}}}})["sessionId"]
         request(session + "/timeouts", {"pageLoad": 30000})
-        try:
-            request(session + "/url", {"url": "https://chatgpt.com/"})
-        except urllib.error.HTTPError:
-            pass
-        title = request(session + "/title")
-        entries = request(session + "/se/log", {"type": "performance"})
-        observed = []
-        for row in entries:
-            msg = json.loads(row["message"])["message"]
-            if msg["method"] == "Network.responseReceived" and msg["params"].get("type") == "Document":
-                resp = msg["params"]["response"]
-                if urllib.parse.urlsplit(resp["url"]).hostname == "chatgpt.com":
-                    observed.append(int(resp["status"]))
-        return {"http": observed, "title": title[:90]}
+        observations = {}
+        for host in hosts:
+            request(session + "/se/log", {"type": "performance"})
+            try:
+                request(session + "/url", {"url": "https://" + host + "/"})
+            except urllib.error.HTTPError:
+                pass
+            title = request(session + "/title")
+            tree = request(session + "/goog/cdp/execute", {"cmd": "Page.getFrameTree", "params": {}})
+            frame = tree["frameTree"]["frame"]
+            entries = request(session + "/se/log", {"type": "performance"})
+            status = []
+            for row in entries:
+                msg = json.loads(row["message"])["message"]
+                params = msg.get("params", {})
+                if (msg["method"] == "Network.responseReceived" and params.get("type") == "Document"
+                        and params.get("frameId") == frame["id"]
+                        and urllib.parse.urlsplit(params["response"]["url"]).hostname == host):
+                    status.append(int(params["response"]["status"]))
+            observations[host] = {"http": status, "title": title[:90], "final_host": urllib.parse.urlsplit(frame["url"]).hostname}
+        return observations
     finally:
         if session:
             with contextlib.suppress(Exception):

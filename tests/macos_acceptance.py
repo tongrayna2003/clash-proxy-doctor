@@ -97,28 +97,33 @@ def bench_checks():
 
 
 browser_results = {}
+browser_hosts = ("example.com", "chatgpt.com")
+
+
 def check_browser(lane, options):
-    observed_types = set()
+    inbound = {host: set() for host in browser_hosts}
     stop = threading.Event()
     def observe():
         while not stop.is_set():
             for conn in E.connections().get("connections") or []:
                 meta = conn.get("metadata", {})
-                if (meta.get("host") or "").lower().rstrip(".") == "chatgpt.com":
-                    observed_types.add(str(meta.get("type", "")))
-            stop.wait(.15)
+                host = (meta.get("host") or "").casefold().rstrip(".")
+                if host in inbound:
+                    inbound[host].add(str(meta.get("type", "")))
+            stop.wait(.1)
     observer = threading.Thread(target=observe, daemon=True)
     observer.start()
     try:
-        observation = native_browser.browse(scratch / ("browser-" + lane), options)
+        observation = native_browser.browse(scratch / ("browser-" + lane), options, browser_hosts)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
-        observation = {"http": [], "title": "", "error": type(exc).__name__}
+        observation = {host: {"http": [], "title": "", "error": type(exc).__name__} for host in browser_hosts}
     finally:
         stop.set()
         observer.join(timeout=3)
-    observation["core_inbound"] = sorted(observed_types)
+    for host, outcome in observation.items():
+        outcome["core_inbound"] = sorted(inbound[host])
+        print("BROWSER", lane, host, json.dumps(outcome, ensure_ascii=False), flush=True)
     browser_results[lane] = observation
-    print("BROWSER", lane, json.dumps(observation, ensure_ascii=False), flush=True)
 
 
 def capture_ping(name, *args):
@@ -390,19 +395,24 @@ try:
     except (RuntimeError, subprocess.TimeoutExpired) as exc:
         print("09 auto MTU:", E.public_text(exc, token))
         measure("09 mtu auto applied and verified", False)
+    host_routes = []
     try:
-        addresses = run("dig", "@127.0.0.1", "-p", "15353", "+short", "chatgpt.com", "A").splitlines()
-        fake = next(ip for ip in addresses if ipaddress.ip_address(ip) in ipaddress.ip_network("198.18.0.0/16"))
-        run("sudo", "-n", "route", "-n", "add", "-host", fake, "-interface", device)
-        try:
-            check("13 browser destination routed through the real utun", re.search(r"^\s*interface:\s*" + device + r"$",
+        mappings = []
+        for host in browser_hosts:
+            answers = run("dig", "@127.0.0.1", "-p", "15353", "+short", host, "A").splitlines()
+            fake = next(ip for ip in answers if ipaddress.ip_address(ip) in ipaddress.ip_network("198.18.0.0/16"))
+            run("sudo", "-n", "route", "-n", "add", "-host", fake, "-interface", device)
+            host_routes.append(fake)
+            check("13 browser destination routed through the real utun: " + host, re.search(r"^\s*interface:\s*" + device + r"$",
                   run("route", "-n", "get", fake), re.M))
-            check_browser("utun", ["--no-proxy-server", "--host-resolver-rules=MAP chatgpt.com " + fake])
-        finally:
-            run("sudo", "-n", "route", "-n", "delete", "-host", fake)
+            mappings.append("MAP " + host + " " + fake)
+        check_browser("utun", ["--no-proxy-server", "--host-resolver-rules=" + ", ".join(mappings)])
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, StopIteration, AssertionError) as exc:
         print("13 TUN browser fixture:", type(exc).__name__, E.public_text(exc, token)[:220])
-        browser_results["utun"] = {"title": "", "http": [], "core_inbound": []}
+        browser_results["utun"] = {}
+    finally:
+        for fake in reversed(host_routes):
+            run("sudo", "-n", "route", "-n", "delete", "-host", fake)
     check("fix show reports actual device and stack", device in cli("fix.py", "show"))
     cli("fix.py", "tun", "off")
     cli("fix.py", "sniffer", "on")
@@ -411,10 +421,12 @@ try:
     check("profile reload accepted by real core", E.ping_api()[0])
     check_verge_ui()
     for lane in ("system", "explicit", "utun"):
-        observation = browser_results[lane]
-        measure("10/13 Chrome opened ChatGPT via " + lane,
-              200 in observation["http"] and "chatgpt" in observation["title"].lower()
-              and any(("tun" in v.casefold()) == (lane == "utun") for v in observation["core_inbound"]))
+        for host, title in (("example.com", "example domain"), ("chatgpt.com", "chatgpt")):
+            outcome = browser_results.get(lane, {}).get(host, {})
+            measure("10/13 graphical Chrome opened " + host + " via " + lane,
+                    outcome.get("http", [])[-1:] == [200] and title in outcome.get("title", "").casefold()
+                    and outcome.get("final_host") == host
+                    and any(("tun" in v.casefold()) == (lane == "utun") for v in outcome.get("core_inbound", [])))
     if measured_failures:
         raise AssertionError("Failed acceptance checks: " + ", ".join(measured_failures))
 finally:
