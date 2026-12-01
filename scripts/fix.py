@@ -131,11 +131,13 @@ def atomic_bytes(path, data):
         tmp.unlink(missing_ok=True)
 
 
-def edit(s, path, transform):
+def edit(s, path, transform, *, backup_unchanged=False):
     raw = path.read_bytes()
     old = raw.decode("utf-8-sig").replace("\r\n", "\n")
     new = transform(old)
     if old == new:
+        if backup_unchanged:
+            backup(path)
         return
     saved = backup(path)
     if path.read_bytes() != raw:
@@ -159,7 +161,7 @@ def write_config(s, mutate):
     vd = s["verge_dir"]
     if not vd or not (vd / "config.yaml").is_file():
         raise ValueError("找不到 config.yaml，可用 CLASH_VERGE_DIR 指定")
-    edit(s, vd / "config.yaml", mutate)
+    edit(s, vd / "config.yaml", mutate, backup_unchanged=True)
     merge = vd / "profiles" / "Merge.yaml"
     if merge.is_file():
         edit(s, merge, mutate)
@@ -329,7 +331,7 @@ def cmd_fakeip(s: dict, arg: str) -> None:
         if previous != text:
             raise RuntimeError("订阅已被其他程序更新，请重试")
         return new
-    edit(s, prof, apply)
+    edit(s, prof, apply, backup_unchanged=True)
     cmd_reload(s, save_inputs=False)
     actual = E._section(prof.read_text(encoding="utf-8"), "dns") or ""
     if ("enhanced-mode: fake-ip" in actual) != (arg == "on"):

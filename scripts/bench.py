@@ -39,7 +39,7 @@ def scan_delay(nodes: list[str], url: str, times: int, s: dict) -> list[dict]:
         lat = []
         for _ in range(times):
             v = E.node_delay(n, url, 5000, s=s)
-            if v:
+            if v is not None:
                 lat.append(v)
             time.sleep(0.15)
         med = statistics.median(lat) if lat else None
@@ -133,7 +133,7 @@ def run(args, output):
         lat = []
         for _ in range(times):
             v = E.node_delay(node, url, 5000, s=s)
-            if v:
+            if v is not None:
                 lat.append(v)
             time.sleep(0.2)
         out["current"] = {"node": node, "ok": len(lat), "times": times,

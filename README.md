@@ -57,6 +57,8 @@ macOS 依次查找 Verge Rev 的 Application Support 目录、`~/.config/clash-v
 
 系统代理快照位于 `~/.cache/clash-proxy-doctor/sysproxy-snapshot.json`。首次改动保存快照，连续执行 on/off 保留最初的设置。off 只关闭启用状态，restore 恢复原来的服务器和端口，包括原本留空的字段。认证代理的凭据由系统钥匙串管理。macOS 可能弹出系统授权提示。
 
+还原时会先尝试当前权限。系统要求额外授权时，在已登录的桌面会话中按系统提示操作。无交互的 CI 必须具有相应网络偏好写权限，快照会一直保留到复检成功。
+
 Verge 运行且已开启系统代理时，on 只核对系统状态。off 先更新 Verge 开关，并核对应用是否已接手。若运行中的 Verge 仍掌管与快照不同的代理，退出 Verge 后可执行 restore。找不到与默认接口唯一对应的已启用网络服务时，工具会停止修改并给出原因。
 
 TUN 诊断分别列出 helper 文件、launchd 服务和 UP 状态的 utun。其他 VPN 也可能创建 utun。应同时核对内核报告的设备和启用值。缺少 helper 时，在 Clash Verge 的设置中安装服务模式并授权。已安装但服务未加载时，按体检结果核对对应的 launchd label。

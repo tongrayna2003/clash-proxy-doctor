@@ -102,6 +102,8 @@ def active_profile(vd: Path | None) -> Path | None:
     cur = yaml_top(text, "current")
     if cur:
         items = re.search(r"^items:[ \t]*(?:#.*)?\n(?:[ \t]*\n)*([ \t]*)-\s", text, re.M)
+        if not items:
+            items = re.search(r"^([ \t]*)-[ \t]+(?:uid|file):", text, re.M)
         if items:
             prefix = re.escape(items[1])
             for entry in re.split(rf"^{prefix}-[ \t]+", text[items.start():], flags=re.M)[1:]:

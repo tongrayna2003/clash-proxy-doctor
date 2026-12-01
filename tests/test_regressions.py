@@ -67,7 +67,7 @@ class FakeController(BaseHTTPRequestHandler):
         elif self.path == "/configs":
             result = {"tun": self.server.tun}
         elif "/delay?" in self.path:
-            result = {"delay": 17}
+            result = {"delay": 0 if self.path.startswith("/proxies/A/") else 17}
         elif self.path == "/proxies":
             result = {"proxies": {"AI": {"type": "Selector", "all": ["A", "B"], "now": self.server.now},
                                   "A": {"type": "Shadowsocks"}, "B": {"type": "Shadowsocks"}}}
@@ -122,7 +122,8 @@ class ControllerTests(unittest.TestCase):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             self.assertEqual(bench.main(), 0)
-        self.assertEqual(len(json.loads(output.getvalue())["rows"]), 2)
+        rows = json.loads(output.getvalue())["rows"]
+        self.assertEqual([(row["ok"], row["median"]) for row in rows], [(1, 0), (1, 17)])
         self.assertEqual(self.server.now, "B")
         self.assertTrue(all(method == "GET" for method, _ in self.server.calls))
         self.assertEqual(sum("/delay?" in p for _, p in self.server.calls), 2)
@@ -248,6 +249,8 @@ class PlatformTests(unittest.TestCase):
             self.assertEqual(len(list(p.parent.glob("*.bak-*"))), 2)
             fix.rollback(s)
             self.assertEqual(p.read_bytes(), b"a: 1\r\n")
+            fix.edit(s, p, lambda old: old, backup_unchanged=True)
+            self.assertEqual(len(list(p.parent.glob("*.bak-*"))), 3)
 
     def test_sensitive_display(self):
         marker = "test-only-marker"
