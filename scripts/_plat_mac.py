@@ -1,0 +1,321 @@
+"""macOS network services, launchd, BSD ping and reversible proxy settings."""
+from __future__ import annotations
+
+import ctypes as C
+import json
+import os
+import plistlib
+import re
+import subprocess
+import tempfile
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+
+from _platforms import command
+
+DEFAULT_STACK = "gvisor"
+SERVICE_LABEL = "io.github.clash-verge-rev.clash-verge-service"
+BUNDLE_LABEL = "io.github.clash-verge-rev.clash-verge-rev.service"
+LANES = ("webproxy", "securewebproxy", "socksfirewallproxy")
+PREFIX = dict(zip(LANES, ("HTTP", "HTTPS", "SOCKS")))
+BYPASS = ("127.0.0.1", "localhost", "*.local", "169.254/16")
+PROXY_KEYS = {p + suffix for p in PREFIX.values() for suffix in ("Enable", "Proxy", "Port")} | {"ExceptionsList"}
+
+
+def candidate_dirs(home):
+    support = home / "Library/Application Support"
+    return [support / "io.github.clash-verge-rev.clash-verge-rev", home / ".config/clash-verge",
+            support / "mihomo-party", home / ".config/clash.meta", home / ".config/clash"]
+
+
+def ping_command(host, count, size, nofrag):
+    cmd = ["ping", "-c", str(count), "-W", "2000"]
+    if size is not None:
+        cmd += ["-s", str(size)]
+    if nofrag:
+        cmd.append("-D")
+    return [*cmd, host]
+
+
+def wifi_info():
+    hardware = command("networksetup", "-listallhardwareports", optional=True)
+    for block in re.split(r"\n\s*\n", hardware):
+        if re.search(r"^Hardware Port: (?:Wi-Fi|AirPort)$", block, re.M | re.I):
+            dev = re.search(r"^Device: (\S+)$", block, re.M)
+            if dev:
+                result = command("networksetup", "-getairportnetwork", dev[1], optional=True)
+                name = re.match(r"Current (?:Wi-Fi|AirPort) Network:\s*(.+)$", result, re.I)
+                if name and name[1].strip() not in ("<redacted>", "(null)"):
+                    return {"ssid": name[1].strip()}
+    return {}
+
+
+def verge_running():
+    # Match the UI executable. The helper and standalone mihomo cannot own Verge's switch.
+    return bool(command("pgrep", "-ix", "clash-verge|Clash Verge|Clash Verge Rev", optional=True))
+
+
+def tun_diagnostics(device=None):
+    root = Path("/Library/PrivilegedHelperTools")
+    choices = [(SERVICE_LABEL, root / SERVICE_LABEL),
+               (BUNDLE_LABEL, root / (BUNDLE_LABEL + ".bundle") / "Contents/MacOS/clash-verge-service"),
+               (BUNDLE_LABEL, root / BUNDLE_LABEL / "clash-verge-service")]
+    installed = [(label, path) for label, path in choices if path.is_file()]
+    label = installed[0][0] if installed else SERVICE_LABEL
+    loaded = False
+    for candidate in dict.fromkeys([label, SERVICE_LABEL, BUNDLE_LABEL]):
+        try:
+            rc = subprocess.run(["launchctl", "print", "system/" + candidate],
+                                capture_output=True, timeout=5).returncode
+        except (OSError, subprocess.TimeoutExpired):
+            break
+        if rc == 0:
+            label, loaded = candidate, True
+            break
+    interfaces = command("ifconfig", "-a", optional=True)
+    up = [name for name, flags in re.findall(r"^(utun\d+):\s+flags=\w+<([^>]+)>", interfaces, re.M)
+          if "UP" in flags.split(",")]
+    return {"helper_installed": bool(installed), "helper_running": loaded, "helper_label": label,
+            "utun_up": bool(up), "utun_iface": device if device in up else next(iter(up), None),
+            "app_running": verge_running() or bool(command("pgrep", "-ix", "mihomo|verge-mihomo", optional=True))}
+
+
+def service_for_device(order, device):
+    name = None
+    matches = []
+    for line in order.splitlines():
+        header = re.match(r"^\((\d+|\*)\)\s*(.+?)\s*$", line)
+        if header:
+            name = header[2] if header[1] != "*" and not header[2].startswith("*") else None
+        elif name:
+            dev = re.search(r"\bDevice:\s*([^\s,)]+)\s*\)", line)
+            if dev:
+                if dev[1] == device:
+                    matches.append(name)
+                name = None
+    if len(matches) != 1:
+        raise RuntimeError("默认路由接口未对应唯一启用的网络服务，已停止修改")
+    return matches[0]
+
+
+def active_service():
+    route = command("route", "-n", "get", "default")
+    iface = re.search(r"^\s*interface:\s*(\S+)", route, re.M)
+    if not iface:
+        raise RuntimeError("没有可识别的 IPv4 默认路由")
+    return service_for_device(command("networksetup", "-listnetworkserviceorder"), iface[1])
+
+
+def proxy_state(service):
+    state = {}
+    for lane in LANES:
+        output = command("networksetup", "-get" + lane, service)
+        fields = dict(line.split(": ", 1) if ": " in line else (line.rstrip(":"), "")
+                      for line in output.splitlines() if ":" in line)
+        if fields.get("Enabled") not in ("Yes", "No") or not {"Server", "Port"} <= fields.keys():
+            raise RuntimeError(f"无法读取 {lane} 完整状态")
+        state[lane] = {"enabled": fields["Enabled"] == "Yes", "server": fields["Server"].strip(),
+                       "port": int(fields["Port"] or 0),
+                       "authenticated": fields.get("Authenticated Proxy Enabled", "0") in ("1", "Yes")}
+    bypass = command("networksetup", "-getproxybypassdomains", service)
+    state["bypass"] = [] if bypass.startswith("There aren't any bypass domains set") else bypass.splitlines()
+    return state
+
+
+def _preferences(service, *, service_id=None, replace=None):
+    """Read/restore the exact keys, including absent endpoints, using Apple's SystemConfiguration.
+    Keychain credentials and unrelated PAC/WPAD settings are outside this edit.
+    """
+    cf = C.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    sc = C.CDLL("/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration")
+    ptr, size, flag = C.c_void_p, C.c_long, C.c_ubyte
+
+    def bind(lib, name, result, *args):
+        func = getattr(lib, name)
+        func.restype, func.argtypes = result, list(args)
+        return func
+
+    release = bind(cf, "CFRelease", None, ptr)
+    make_string = bind(cf, "CFStringCreateWithCString", ptr, ptr, C.c_char_p, C.c_uint32)
+    as_data = bind(cf, "CFPropertyListCreateData", ptr, ptr, ptr, size, size, ptr)
+    data_len = bind(cf, "CFDataGetLength", size, ptr)
+    data_bytes = bind(cf, "CFDataGetBytePtr", ptr, ptr)
+    with ExitStack() as stack:
+        def own(obj):
+            if not obj:
+                raise RuntimeError("SystemConfiguration 无法读取或创建网络偏好")
+            stack.callback(release, obj)
+            return obj
+
+        def string(text):
+            return own(make_string(None, text.encode(), 0x08000100))
+
+        def decode(obj):
+            data = own(as_data(None, obj, 200, 0, None))
+            return plistlib.loads(C.string_at(data_bytes(data), data_len(data)))
+
+        title = string("clash-proxy-doctor")
+        if replace is None:
+            prefs = own(bind(sc, "SCPreferencesCreate", ptr, ptr, ptr, ptr)(None, title, None))
+        else:
+            security = C.CDLL("/System/Library/Frameworks/Security.framework/Security")
+            auth = ptr()
+            if bind(security, "AuthorizationCreate", C.c_int, ptr, ptr, C.c_uint32, C.POINTER(ptr))(
+                    None, None, 0, C.byref(auth)) != 0:
+                raise RuntimeError("无法获取系统网络设置授权")
+            stack.callback(bind(security, "AuthorizationFree", C.c_int, ptr, C.c_uint32), auth, 0)
+            prefs = own(bind(sc, "SCPreferencesCreateWithAuthorization", ptr, ptr, ptr, ptr, ptr)(
+                None, title, None, auth))
+            if not bind(sc, "SCPreferencesLock", flag, ptr, flag)(prefs, True):
+                raise RuntimeError("无法锁定网络设置，请检查系统授权")
+            stack.callback(bind(sc, "SCPreferencesUnlock", flag, ptr), prefs)
+
+        current = own(bind(sc, "SCNetworkSetCopyCurrent", ptr, ptr)(prefs))
+        services = own(bind(sc, "SCNetworkSetCopyServices", ptr, ptr)(current))
+        at = bind(cf, "CFArrayGetValueAtIndex", ptr, ptr, size)
+        get_name = bind(sc, "SCNetworkServiceGetName", ptr, ptr)
+        get_id = bind(sc, "SCNetworkServiceGetServiceID", ptr, ptr)
+        for idx in range(bind(cf, "CFArrayGetCount", size, ptr)(services)):
+            item = at(services, idx)
+            if decode(get_name(item)) != service:
+                continue
+            identity = decode(get_id(item))
+            if service_id and identity != service_id:
+                raise RuntimeError("网络服务标识已改变，请切回快照所属的网络位置")
+            proto = own(bind(sc, "SCNetworkServiceCopyProtocol", ptr, ptr, ptr)(item, string("Proxies")))
+            raw = bind(sc, "SCNetworkProtocolGetConfiguration", ptr, ptr)(proto)
+            original = decode(raw) if raw else {}
+            saved = {k: v for k, v in original.items() if k in PROXY_KEYS}
+            if replace is not None:
+                merged = {k: v for k, v in original.items() if k not in PROXY_KEYS}
+                merged.update({k: v for k, v in replace.items() if k in PROXY_KEYS})
+                blob = plistlib.dumps(merged, fmt=plistlib.FMT_BINARY)
+                data = own(bind(cf, "CFDataCreate", ptr, ptr, C.c_char_p, size)(None, blob, len(blob)))
+                config = own(bind(cf, "CFPropertyListCreateWithData", ptr, ptr, ptr, size, ptr, ptr)(
+                    None, data, 0, None, None))
+                if not bind(sc, "SCNetworkProtocolSetConfiguration", flag, ptr, ptr)(proto, config):
+                    raise RuntimeError("系统拒绝写入网络服务")
+                for operation in ("SCPreferencesCommitChanges", "SCPreferencesApplyChanges"):
+                    if not bind(sc, operation, flag, ptr)(prefs):
+                        raise RuntimeError("网络偏好提交或应用失败，请检查系统授权")
+            return identity, saved
+    raise RuntimeError("当前网络位置中找不到快照所属的网络服务")
+
+
+@contextmanager
+def _locked(directory):
+    import fcntl
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (directory / ".sysproxy.lock").open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _save(path, data):
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _matches(state, action, port):
+    if action == "off":
+        return all(not state[k]["enabled"] for k in LANES)
+    return all(state[k]["enabled"] and state[k]["server"] == "127.0.0.1" and
+               state[k]["port"] == port for k in LANES) and set(BYPASS) <= set(state["bypass"])
+
+
+def _set_service(service, action, port, before, identity, raw):
+    if _matches(before, action, port):
+        return
+    domains = list(dict.fromkeys([*before["bypass"], *BYPASS]))
+    if action == "on" and any(before[k]["authenticated"] for k in LANES):
+        # Only change addresses, ports, flags and bypasses. Do not replace a Keychain entry.
+        target = dict(raw, ExceptionsList=domains)
+        for pre in PREFIX.values():
+            target.update({pre + "Enable": 1, pre + "Proxy": "127.0.0.1", pre + "Port": port})
+        _preferences(service, service_id=identity, replace=target)
+    else:
+        for lane in LANES:
+            if action == "on":
+                command("networksetup", "-set" + lane, service, "127.0.0.1", str(port))
+            elif before[lane]["enabled"]:
+                command("networksetup", "-set" + lane + "state", service, "off")
+        if action == "on" and domains != before["bypass"]:
+            command("networksetup", "-setproxybypassdomains", service, *domains)
+    if not _matches(proxy_state(service), action, port):
+        raise RuntimeError("系统代理复检与请求状态不符")
+
+
+def _restore_service(snapshot):
+    service = snapshot["service"]
+    identity, raw = _preferences(service, service_id=snapshot["id"])
+    if raw != snapshot["raw"]:
+        _preferences(service, service_id=identity, replace=snapshot["raw"])
+    if (_preferences(service, service_id=identity)[1] != snapshot["raw"]
+            or proxy_state(service) != snapshot["state"]):
+        raise RuntimeError("系统代理与快照不一致，快照已保留")
+
+
+def system_proxy(action, port, settings, write_verge):
+    path = Path.home() / ".cache/clash-proxy-doctor/sysproxy-snapshot.json"
+    directory = str(settings["verge_dir"]) if settings["verge_dir"] else None
+    managed = settings["sysproxy"] == "true" and verge_running()
+    if action == "on" and managed:
+        actual = proxy_state(active_service())
+        print("  由 Verge 管理，已核对 HTTP、HTTPS、SOCKS 和绕过列表")
+        if not _matches(actual, "on", port):
+            raise RuntimeError("系统状态与 Verge 开关不一致，请在 Verge 中重新应用")
+        return
+    print("  macOS 可能显示系统授权或钥匙串提示。", flush=True)
+    with _locked(path.parent):
+        saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+        if action == "restore":
+            if not saved:
+                raise ValueError("没有可还原的系统代理快照")
+            if saved["directory"] != directory:
+                raise ValueError("当前客户端配置目录与快照不同，请切回原目录")
+            _preferences(saved["service"], service_id=saved["id"])
+            if managed and proxy_state(saved["service"]) != saved["state"]:
+                raise RuntimeError("由 Verge 管理，请退出 Verge 后再次运行 sysproxy restore")
+            write_verge(settings, saved["verge"])
+            if managed:
+                if proxy_state(saved["service"]) != saved["state"]:
+                    raise RuntimeError("Verge 代理状态已变化，快照已保留")
+            else:
+                _restore_service(saved)
+            path.unlink()
+            print("  系统代理、绕过列表和 Verge 开关已还原并复检")
+            return
+
+        service = active_service()
+        identity, raw = _preferences(service)
+        before = proxy_state(service)
+        prior = {"service": service, "id": identity, "raw": raw, "state": before,
+                 "directory": directory, "verge": settings["sysproxy"]}
+        if saved and (saved["id"] != identity or saved["directory"] != directory):
+            raise RuntimeError("已有另一网络服务或客户端的快照，请先还原")
+        if not saved:
+            _save(path, prior)
+        write_verge(settings, action)
+        if managed:
+            print("  由 Verge 管理，已更新 Verge 开关并复检")
+            if not _matches(proxy_state(service), action, port):
+                raise RuntimeError("Verge 尚未应用新状态，请在应用中核对；可用 restore 还原")
+            return
+        try:
+            _set_service(service, action, port, before, identity, raw)
+        except (ValueError, OSError, RuntimeError):
+            write_verge(settings, prior["verge"])
+            _restore_service(prior)
+            raise
+        print(f"  {service}：HTTP、HTTPS、SOCKS 和绕过列表已复检；restore 可还原快照")
