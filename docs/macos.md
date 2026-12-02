@@ -35,3 +35,15 @@ Verge 的服务模式需要安装并授权其特权 helper。打开 **Clash Verg
 ## Reproduce a diagnosis
 
 Run `python3 scripts/_env.py`, then `python3 scripts/doctor.py --quick`. Match the reported utun name to the device returned by the running core. To test a repair, change one setting and read it back with `python3 scripts/fix.py show`. The native acceptance record identifies the client version, commands, measurements and hardware limits. [原生验收记录](../references/macos-validation.md)
+
+## 区域与体感
+
+`region.py` 与 `feel.py` 是 macOS 定向补充，两块都不切换节点、不改配置，也不要求控制器在线。
+
+**区域三层取证。** 声明层解析节点名（国旗 emoji 优先，其次中文关键词，最后大写两字母代码），只能代表机场的标签；地理层把订阅里的 `server` 解析成 IP，用离线的 `Country.mmdb` 与 `ASN.mmdb` 判定实际国家与机房，能识别「名称写日本、服务器在洛杉矶」；实测层经当前出口读 `cdn-cgi/trace` 的 `loc`，只有它对当前节点成立。控制器的 `/proxies` 与 `/configs` 都不返回服务器地址，所以全组真实落地必须有订阅文件。地理库位置按已知客户端目录自动查找，也可用 `--country` / `--asn` 指定；解析器为纯标准库实现，断网可用。
+
+**体感先定姿态。** macOS 的 curl 不读取系统代理设置：系统代理开着却不加 `-x`，测到的是裸连。`_env.egress()` 先读 SystemConfiguration 与内核 tun 状态，确定当前是系统代理、TUN 还是裸连，再按该姿态测量。经代理时 DNS 与 TCP 两列接近 0（那是到本地代理的耗时），有效信息在 TLS 与首字节两列。评级阈值按人眼可感知程度定，不按带宽。
+
+**控制器不在时的零切换。** 部分客户端把 mihomo 跑在 stdio 管道模式，本机没有任何 `/proxies` 端点，`bench.py --all` 与 `feel.py --matrix` 会直接失败。此时用影子内核：拿订阅另起一个 mihomo，随机空闲端口、临时目录、`dns.enable: false`、不开 TUN、不碰系统代理，只借它的 `delay` 接口拨测；退出时回收进程与目录。影子内核需要独立的 `mihomo` 可执行文件（`brew install mihomo`），客户端内置的那个是 stdio 模式，不能用。没有可执行文件时脚本只打印安装提示，不会下载二进制。
+
+**控制器发现。** 除了 9090 / 9097 / 6170，还会扫本机回环监听端口，但用 `/proxies` 返回 `proxies` 字典作为指纹。只认 `/version` 会把编辑器、IDE、Agent 守护进程等本地服务误判成 Clash 控制器。

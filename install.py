@@ -24,7 +24,7 @@ def main():
         if os.name == "nt":
             parser.error("--bin 适用于 macOS 和 Linux。Windows 使用 python scripts/doctor.py 等入口。")
         commands = {Path.home() / ".local/bin" / ("clash-" + n): dest / "scripts" / (n + ".py")
-                    for n in ("doctor", "bench", "fix")}
+                    for n in ("doctor", "bench", "fix", "region", "feel")}
         for path, target in commands.items():
             if os.path.lexists(path) and (not path.is_symlink() or path.resolve() != target):
                 parser.error(f"命令已存在，请核对 {path}")

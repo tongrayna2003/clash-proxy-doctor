@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0 · 区域画像与真实体感（macOS 定向改造）
+
+- 新增 `region.py`：节点区域三层取证（名称声明 → 订阅 server 的离线 mmdb 落地 → 出口 trace 实测），能识别「名不副实」和机房 IP。mmdb 为纯标准库解析，不依赖 maxminddb。
+- 新增 `feel.py`：分阶段计时（DNS / TCP / TLS / 首字节）与场景评级；不经控制器即可运行。
+- 修正 macOS 测量姿态：curl 不读系统代理，新增 `_env.egress()` 判断系统代理 / TUN / 裸连后再测，避免把裸连数字当成节点体感。
+- 新增 `_shadow.py` 影子内核：客户端不开 HTTP 控制器时（内核跑在 stdio 模式），用订阅另起一个 mihomo 做零切换拨测，不碰当前连接。
+- 控制器发现改用 `/proxies` 指纹，避免把本机其他带 `version` 字段的服务误认成 Clash 控制器。
+
 ## 0.2.0 · macOS 移植
 
 - Intel macOS 15.7.9 清单通过 17/17 项，快速体检实测 8.95 秒。完整表记录每个命令、浏览器主文档 HTTP 状态和内核入站，另附 Apple Silicon 的 30 项原生断言。[验收表](references/macos-validation.md)

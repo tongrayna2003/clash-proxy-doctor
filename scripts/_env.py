@@ -431,6 +431,29 @@ def node_delay(node: str, url: str = "https://www.gstatic.com/generate_204",
     return v if isinstance(v, int) else None
 
 
+def egress(s: dict | None = None) -> tuple[str, str | None, dict]:
+    """浏览器此刻实际怎么出网，以及与之等价的 curl 参数。
+
+    curl 不读 macOS 的系统代理设置：系统代理开着时，不加 -x 测出来的其实是裸连，
+    数字会好看得离谱。所以测量前必须先问系统，而不是猜。
+    """
+    s = s or settings()
+    state = PLAT.sysproxy_get() or {}
+    enabled = str(state.get("enabled")).lower() in ("true", "1")
+    server, port = state.get("server"), state.get("port")
+    want_tun = str(s.get("tun")).lower() == "true"
+    live_tun = bool(tun_config(s).get("enable")) if s.get("api") else False
+
+    if enabled and server and port:
+        proxy = f"http://{server}:{port}"
+        return f"系统代理 {server}:{port}", proxy, {"mode": "sysproxy", "proxy": proxy}
+    if want_tun and live_tun:
+        return "TUN 透明接管", None, {"mode": "tun", "proxy": None}
+    if want_tun:
+        return "TUN 配置为开但内核未生效（实测走裸连）", None, {"mode": "direct", "proxy": None}
+    return "裸连（系统代理与 TUN 都关）", None, {"mode": "direct", "proxy": None}
+
+
 def set_node(group: str, node: str, s: dict | None = None) -> bool:
     """真的切换节点 —— 会打断该组上所有活跃连接。只在明确需要时调用。"""
     path = "/proxies/" + urllib.parse.quote(group, safe="")

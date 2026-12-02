@@ -1,6 +1,6 @@
 ---
 name: clash-proxy-doctor
-description: Diagnose Clash Verge Rev or mihomo connectivity, DNS, path MTU, TUN, system proxy and node performance on macOS, Windows and Linux. 用户提到代理卡顿、节点测速、目标站点打不开、TUN 配置漂移或系统代理恢复时使用。
+description: Diagnose Clash Verge Rev or mihomo connectivity, DNS, path MTU, TUN, system proxy, node region and real-world browsing feel on macOS, Windows and Linux. 用户提到代理卡顿、节点测速、目标站点打不开、TUN 配置漂移、系统代理恢复、节点标称地区与实际不符、或想知道哪个节点开 ChatGPT 更快时使用。
 ---
 
 # Clash 链路体检与修复
@@ -70,5 +70,25 @@ python3 scripts/bench.py --all --bw --yes
 3. **实切前确认流量经过待测组。** 保存主组、子组的原选择。接口返回成功后仍要读回 `now`。历史案例中，`fallback` 组忽略手动选择，`url-test` 组在下次健康检查时覆盖选择。结束或发生异常时还原并复检。另一次排障时，组里有 26 条活跃的 ChatGPT 连接，旧脚本逐个切换 25 个节点，扫描本身就造成了 25 次中断。[原始案例](references/playbook.md#42-零干扰测法首选)
 
 curl 测量子进程通过 `proxy_env()` 清除继承的代理环境变量。曾有一次扫描继承了失效的本地代理端口，25 个节点全部显示失败。清空变量后，23/25 个节点立即恢复。[实战手册第 5.8 节](references/playbook.md#58-环境变量里的死端口让-25-个节点全部阵亡)
+
+## 第五步　区域画像与真实体感
+
+这两块不依赖 Selector，也不改任何配置，回答的是「我以为我在日本，其实在哪」和「卡不卡到底卡在哪一段」。
+
+```sh
+python3 scripts/region.py                    # 区域分布（按节点名）
+python3 scripts/region.py --trace            # 加一次出口实测
+python3 scripts/region.py --config sub.yaml  # 加 server 落地核对（离线 mmdb）
+python3 scripts/feel.py                      # 当前链路体感，5 个场景 × 3 次
+python3 scripts/feel.py --matrix             # 零切换：全组 × 场景首字节矩阵
+```
+
+**区域分三层取证，别把第一层当结论。** 声明层只看节点名（国旗 / 中文 / 两字母代码）；地理层把订阅里的 server 解析成 IP，用离线的 `Country.mmdb` 与 `ASN.mmdb` 判定落国家和机房，能查出「名称写日本、服务器在洛杉矶」这类名不副实；实测层走当前出口读 `cdn-cgi/trace` 的 `loc`，只有它代表真正落地。控制器 API 不返回 server 地址，拿不到订阅文件时就只能停在声明层，须向用户说明这一点。
+
+**体感先看链路姿态。** macOS 上 curl 不读系统代理设置，系统代理开着却不加 `-x`，测出来的是裸连，数字会好得离谱。`feel.py` 先用 `_env.egress()` 判断系统代理 / TUN / 裸连，再按该姿态测量。经代理测时 DNS 与 TCP 列接近 0（那是到本地代理的耗时），有效信息在 TLS 与首字节两列。
+
+**判读顺序：成功率 → 首字节中位 → 抖动 → 评级。** 评级阈值按人眼可感知程度定，不按带宽。抖动大于 300 ms 要单独提示，体感比中位数更差。直连 ChatGPT 首字节都超过 900 ms 时，说明已经不是选节点能解决的事。
+
+**客户端不开控制器时的零切换。** 部分客户端把 mihomo 跑在 stdio 管道模式，本机没有任何 `/proxies` 端点，`bench.py --all` 与 `feel.py --matrix` 都会失败。此时用影子内核：`feel.py --matrix --config <订阅>` 另起一个 mihomo（独立端口、独立目录、不开 TUN、不动系统代理），只借它的 delay 接口拨测，当前连接全程不受影响。需要本机有 `mihomo`（`brew install mihomo`），不能用客户端内置的那个。找不到可执行文件时脚本会提示，不要替用户下载二进制。
 
 平台目录、安装步骤和参数见 README。排障判断和 20 个历史案例见手册。[使用说明](README.md) · [实战手册](references/playbook.md)

@@ -31,6 +31,9 @@ The default install creates a WorkBuddy skill under your home directory. Use `--
 | 核对设置 / Inspect state | `python3 scripts/fix.py show` | 对照运行值、config.yaml、Merge.yaml 和客户端开关。 |
 | 修复并复检 / Apply a repair | `python3 scripts/fix.py mtu auto` | 先备份，按实测修改，读回 MTU 和 TUN 启用值。 |
 | 系统代理 / System proxy | `python3 scripts/fix.py sysproxy on` | 在活动网络服务启用代理。用 `off` 关闭、`restore` 还原。 |
+| 区域画像 / Regions | `python3 scripts/region.py --trace` | 节点声明地区、server 实际落地、当前出口实测。 |
+| 真实体感 / Real feel | `python3 scripts/feel.py` | 按浏览器实际链路分阶段计时，给场景评级。 |
+| 场景矩阵 / Scene matrix | `python3 scripts/feel.py --matrix` | 零切换：每个节点对 ChatGPT / GitHub / 基线的首字节。 |
 
 `doctor.py` 和 `bench.py` 可加 `--json`。stdout 输出 JSON，过程信息写入 stderr。使用 `python3 scripts/fix.py --help` 查看 TUN、栈、嗅探、DNS 和热载命令。MTU、栈及 TUN 开关更新前，fix 会备份文件，读取并合并完整的运行时 TUN 配置，再验证结果。
 
@@ -43,6 +46,26 @@ A quick or full diagnosis reads configuration and sends test traffic. A group la
 ### 怎样读结果？
 
 先看成功率，再看成功请求的中位延迟，最后看 10 MB 吞吐。在严重度相同的情况下，优先核对本地网关和直连结果。401 或 403 表示目标服务器作出了 HTTP 响应，业务是否可用还要看浏览器页面。系统无法提供可靠的 ping 观测时，丢包率呈现为 `null`。[常见误判 / FAQ](docs/faq.md)
+
+### 区域与体感 / Regions and real feel
+
+`region.py` 把「这个节点到底在哪」拆成三层，能拿到几层就报几层：
+
+| 层 | 数据来源 | 局限 |
+| --- | --- | --- |
+| 声明 | 节点名里的国旗、中文、两字母代码 | 只是标签，机场写错你也看不出 |
+| 地理 | 订阅里的 `server` → IP → 离线 `Country.mmdb` / `ASN.mmdb` | 需要一份订阅 YAML；只反映入口机位置 |
+| 实测 | 当前出口打 `cdn-cgi/trace` | 只对当前选中的节点成立 |
+
+控制器的 `/proxies` 与 `/configs` 都不返回服务器地址，所以「全组真实落地」只能靠订阅文件。地理库解析为纯标准库实现，断网可用。[区域判定口径](docs/macos.md#区域与体感)
+
+`feel.py` 按浏览器实际走的链路测量：系统代理开着就用该代理，TUN 开着就不加代理，都关才算裸连。经代理测时 DNS 与 TCP 列接近 0（那是到本地代理的耗时），有效信息在 TLS 与首字节两列。评级阈值按人眼可感知程度定：首字节 ≤0.4 s 秒开、≤0.9 s 流畅、≤1.8 s 有延迟感。
+
+客户端不开 HTTP 控制器时（部分客户端把 mihomo 跑在 stdio 管道模式），`feel.py --matrix` 会启用影子内核：用订阅另起一个 mihomo，独立端口、独立目录、不开 TUN、不改系统代理，只借它的 `delay` 接口拨测，当前连接全程不受影响。需要本机有 `mihomo`（`brew install mihomo`），客户端内置的那个不能用。
+
+```sh
+python3 scripts/feel.py --matrix --config ~/Downloads/sub.yaml --times 1
+```
 
 ### 扫描前后的主链 / Evidence of zero switching
 
